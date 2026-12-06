@@ -1,0 +1,2 @@
+# PDFs are byte-exact (their cross-reference table stores byte offsets): never convert line endings.
+*.pdf binary
