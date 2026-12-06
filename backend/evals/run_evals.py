@@ -48,7 +48,7 @@ class Runner:
                 "guardrails": reply.guardrails}
 
     async def score(self, item: Item, output: dict) -> dict[str, tuple[bool, str]]:
-        checks = deterministic_checks(item, output["answer"], output["tools"])
+        checks = deterministic_checks(item, output["answer"], output["tools"], output["guardrails"])
         if all(ok for ok, _ in checks.values()):  # the judge only scores what code can't
             verdict = await self.judge.grade(item.input, output["answer"], item.rubric, output["evidence"])
             checks["judge"] = (verdict.passed, verdict.reason)
