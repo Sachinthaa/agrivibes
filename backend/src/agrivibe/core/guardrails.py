@@ -5,7 +5,8 @@ Chosen from what AgriVibe can do, not from a library's feature list:
 | Capability                     | Threat (OWASP LLM Top 10 2025) | Guardrail here                     | Kind          |
 |--------------------------------|--------------------------------|------------------------------------|---------------|
 | Free-text chat                 | LLM01 direct injection, abuse  | InputModeration                    | model-based   |
-| Farmers type phone numbers     | LLM02 sensitive info           | PIIMiddleware + Langfuse mask       | deterministic |
+| Farmers type phone/NIC numbers | LLM02 sensitive info           | PIIMiddleware + redact_pii (answer, | deterministic |
+|                                |                                | logs, Langfuse mask)               |               |
 | Reads FieldSat output          | LLM01 indirect injection       | ToolOutputFence                    | deterministic |
 | Orchestrator can loop          | LLM10 unbounded consumption    | Model/ToolCallLimitMiddleware      | deterministic |
 | Gives fertiliser advice        | LLM09 misinformation           | DoseRangeCheck (+ evals)           | deterministic |
@@ -35,6 +36,16 @@ logger = logging.getLogger(__name__)
 # Sri Lankan mobile numbers: 07X XXX XXXX or +94 7X XXX XXXX, with optional spaces or dashes.
 PHONE_PATTERN = r"(?:\+94|0)[\s-]?7\d(?:[\s-]?\d){7}"
 PHONE = re.compile(PHONE_PATTERN)
+# Sri Lankan NIC numbers (Case 3). Old format: 9 digits then V or X. New format (since 2016): 12 digits that
+# start with the birth year, so 19xx or 20xx. Requiring the year cuts false hits on other 12-digit numbers.
+NIC_PATTERN = r"\b(?:\d{9}[VvXx]|(?:19|20)\d{10})\b"
+NIC = re.compile(NIC_PATTERN)
+# Applied in this order. NIC first: a 12-digit NIC such as 200771234567 contains a phone-shaped run
+# (0771234567), and redacting the phone first would leave "20" behind and miss the NIC.
+PII_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ("nic", NIC, "[REDACTED_NIC]"),
+    ("phone", PHONE, "[REDACTED_PHONE]"),
+)
 # Text in tool output that talks to the model instead of describing the field. Deterministic, so it is cheap
 # and explainable, and it misses paraphrases. That is why the injection case is also in the eval gate.
 INSTRUCTION_LIKE = re.compile(
@@ -70,15 +81,68 @@ def record(name: str, detail: str) -> None:
         events.append((name, detail))
 
 
-def redact_phones(value: Any) -> Any:
-    """Replaces phone numbers in any string inside `value`. Used as Langfuse's mask, so traces never store them."""
+def redact_pii(value: Any) -> Any:
+    """Replaces NIC and phone numbers in any string inside `value`, recursing into dicts, lists and tuples.
+
+    The one redaction rule, used everywhere personal data could leave the app: the /chat response
+    (ChatService), Langfuse's mask (core/tracing.py) and the log filter (PIIRedactingFilter).
+    Non-string values (numbers, None) are returned unchanged.
+    """
     if isinstance(value, str):
-        return PHONE.sub("[REDACTED_PHONE]", value)
+        for _name, pattern, placeholder in PII_RULES:
+            value = pattern.sub(placeholder, value)
+        return value
     if isinstance(value, dict):
-        return {k: redact_phones(v) for k, v in value.items()}
+        return {k: redact_pii(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return type(value)(redact_phones(v) for v in value)
+        return type(value)(redact_pii(v) for v in value)
     return value
+
+
+# The baseline name, kept so existing imports keep working. It now hides NIC numbers too.
+redact_phones = redact_pii
+
+
+def pii_types(text: str) -> list[str]:
+    """Names the kinds of personal data in `text`, for example ["nic", "phone"]. Never the values themselves.
+
+    Checked in the same order as `redact_pii`, on the text left after each earlier rule, so a phone-shaped run
+    inside a NIC is not counted as a phone.
+    """
+    found = []
+    for name, pattern, placeholder in PII_RULES:
+        if pattern.search(text):
+            found.append(name)
+            text = pattern.sub(placeholder, text)
+    return found
+
+
+class PIIRedactingFilter(logging.Filter):
+    """Logs, deterministic: rewrites every log record with `redact_pii` before a handler writes it.
+
+    Attached to handlers, not loggers: a logger's filters do not apply to records from its child loggers, but
+    a handler's filters see every record that reaches it.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - a malformed log call must not crash the request; leave it as it is
+            return True
+        record.msg, record.args = redact_pii(message), None
+        if record.exc_text:
+            record.exc_text = redact_pii(record.exc_text)
+        return True
+
+
+def install_log_redaction(logger: logging.Logger | None = None) -> None:
+    """Adds PIIRedactingFilter to every handler of `logger` (the root logger by default). Safe to call twice.
+
+    Only handlers that exist at the time are covered: call it after logging is configured.
+    """
+    for handler in (logger or logging.getLogger()).handlers:
+        if not any(isinstance(f, PIIRedactingFilter) for f in handler.filters):
+            handler.addFilter(PIIRedactingFilter())
 
 
 class InputModeration(AgentMiddleware):
@@ -196,6 +260,8 @@ def orchestrator_guardrails(settings, moderate: Callable[[str], Awaitable[bool]]
     if moderate is not None:
         middleware.append(InputModeration(moderate))
     return middleware + [
+        # NIC before phone, for the reason given at PII_RULES. Both run before the model sees the message.
+        PIIMiddleware("nic", detector=NIC_PATTERN, strategy="redact", apply_to_input=True),
         PIIMiddleware("phone", detector=PHONE_PATTERN, strategy="redact", apply_to_input=True),
         ModelCallLimitMiddleware(run_limit=settings.max_model_calls, exit_behavior="end"),
         ToolCallLimitMiddleware(run_limit=settings.max_tool_calls, exit_behavior="end"),

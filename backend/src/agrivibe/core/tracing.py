@@ -11,7 +11,7 @@ from langfuse.api import NotFoundError
 from langfuse.langchain import CallbackHandler
 
 from agrivibe.config import Settings
-from agrivibe.core.guardrails import redact_phones
+from agrivibe.core.guardrails import redact_pii
 
 
 def create_langfuse(settings: Settings) -> Langfuse | None:
@@ -21,7 +21,7 @@ def create_langfuse(settings: Settings) -> Langfuse | None:
     the environment, where Langfuse would look for them.
 
     Two Lesson 3 settings: `environment` separates development traces from production ones, and
-    `mask` runs on everything sent to Langfuse, so a phone number a farmer types is never stored.
+    `mask` runs on everything sent to Langfuse, so a phone or NIC number a farmer types is never stored.
     """
     if settings.langfuse_public_key is None or settings.langfuse_secret_key is None:
         return None
@@ -30,7 +30,7 @@ def create_langfuse(settings: Settings) -> Langfuse | None:
         secret_key=settings.langfuse_secret_key.get_secret_value(),
         base_url=settings.langfuse_base_url,
         environment=settings.langfuse_environment,
-        mask=lambda *, data, **_: redact_phones(data),
+        mask=lambda *, data, **_: redact_pii(data),
     )
 
 
