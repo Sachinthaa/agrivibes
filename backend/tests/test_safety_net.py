@@ -116,6 +116,41 @@ def test_log_filter_redacts_the_formatted_message_and_the_traceback():
     assert record.exc_text == "ValueError: bad id [REDACTED_NIC]"
 
 
+def test_a_clean_record_is_left_exactly_as_it_was():
+    record = log_record("%s - %s", "127.0.0.1:5000", "GET /health")
+
+    assert PIIRedactingFilter().filter(record) is True
+    assert record.args == ("127.0.0.1:5000", "GET /health")  # formatters that read args still work
+
+
+def test_uvicorn_access_log_still_formats_after_the_filter():
+    """Regression: setting args to None broke uvicorn's AccessFormatter ("cannot unpack NoneType")."""
+    from uvicorn.logging import AccessFormatter
+
+    formatter = AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
+    clean = log_record('%s - "%s %s HTTP/%s" %d', "127.0.0.1:5000", "POST", "/chat", "1.1", 200)
+    dirty = log_record('%s - "%s %s HTTP/%s" %d', "127.0.0.1:5000", "GET", f"/x?phone={PHONE}", "1.1", 404)
+
+    for record in (clean, dirty):
+        assert PIIRedactingFilter().filter(record) is True
+    assert formatter.format(clean) == '127.0.0.1:5000 - "POST /chat HTTP/1.1" 200 OK'
+    assert formatter.format(dirty) == '127.0.0.1:5000 - "GET /x?phone=[REDACTED_PHONE] HTTP/1.1" 404 Not Found'
+
+
+def test_a_non_string_argument_holding_a_nic_is_still_redacted():
+    record = log_record("farmer id %d", int(NEW_NIC))
+
+    assert PIIRedactingFilter().filter(record) is True
+    assert record.getMessage() == "farmer id [REDACTED_NIC]"
+
+
+def test_mapping_arguments_are_redacted_by_key():
+    record = log_record("nic=%(nic)s field=%(field)s", {"nic": OLD_NIC, "field": "SL-PADDY-MINNERIYA"})
+
+    assert PIIRedactingFilter().filter(record) is True
+    assert record.getMessage() == "nic=[REDACTED_NIC] field=SL-PADDY-MINNERIYA"
+
+
 def test_a_malformed_log_call_is_passed_through_not_raised():
     record = log_record("two args %s %s", "only one")
 

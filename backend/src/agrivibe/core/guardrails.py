@@ -19,7 +19,7 @@ trigger rate is something you can chart in production.
 
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from typing import Any
 
@@ -183,17 +183,43 @@ class PIIRedactingFilter(logging.Filter):
 
     Attached to handlers, not loggers: a logger's filters do not apply to records from its child loggers, but
     a handler's filters see every record that reaches it.
+
+    A record keeps its shape whenever possible: formatters such as uvicorn's access log read `record.args` as a
+    tuple, so a clean record is left untouched and a dirty one is redacted argument by argument. Only when that
+    still leaves PII in the message are the arguments folded into a redacted message (`args = None`).
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_text:
+            record.exc_text = redact_pii(record.exc_text)
         try:
             message = record.getMessage()
         except Exception:  # noqa: BLE001 - a malformed log call must not crash the request; leave it as it is
             return True
-        record.msg, record.args = redact_pii(message), None
-        if record.exc_text:
-            record.exc_text = redact_pii(record.exc_text)
+        if not pii_types(message):
+            return True
+        msg, args = redact_pii(record.msg) if isinstance(record.msg, str) else record.msg, record.args
+        if isinstance(args, tuple):
+            args = tuple(self._redact_arg(a) for a in args)
+        elif isinstance(args, Mapping):
+            args = {k: self._redact_arg(v) for k, v in args.items()}
+        try:
+            rendered = str(msg) % args if args else str(msg)
+        except Exception:  # noqa: BLE001 - a redacted argument no longer fits its placeholder (e.g. %d)
+            rendered = None
+        if rendered is not None and not pii_types(rendered):
+            record.msg, record.args = msg, args
+        else:
+            record.msg, record.args = redact_pii(message), None
         return True
+
+    @staticmethod
+    def _redact_arg(value: object) -> object:
+        """A string is redacted; any other value is kept unless its text holds PII (then it becomes that text)."""
+        if isinstance(value, str):
+            return redact_pii(value)
+        text = str(value)
+        return redact_pii(text) if pii_types(text) else value
 
 
 def install_log_redaction(logger: logging.Logger | None = None) -> None:
