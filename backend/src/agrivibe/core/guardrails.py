@@ -142,6 +142,12 @@ def record(name: str, detail: str) -> None:
         events.append((name, detail))
 
 
+def recorded(name: str, detail: str) -> bool:
+    """True when this event was already recorded in the current chat turn (always False outside a turn)."""
+    events = _events.get()
+    return events is not None and (name, detail) in events
+
+
 def redact_pii(value: Any) -> Any:
     """Replaces NIC and phone numbers in any string inside `value`, recursing into dicts, lists and tuples.
 

@@ -65,7 +65,7 @@ KNOWLEDGE_OK = {"structured_response": CitedAnswer(
 ADVISORY_OK = {"messages": [AIMessage(content="Wait until the rain passes.")]}
 
 
-def use_stubs(orchestrator_replies, timeout_s=0.3, **overrides) -> dict[str, StubAgent]:
+def use_stubs(orchestrator_replies, timeout_s=0.3, knowledge_timeout_s=0.3, **overrides) -> dict[str, StubAgent]:
     """The real orchestrator, scripted, over stub specialists, behind POST /chat. Returns the stubs by name."""
     stubs = {
         "weather": StubAgent("weather_agent", WEATHER_OK),
@@ -80,6 +80,7 @@ def use_stubs(orchestrator_replies, timeout_s=0.3, **overrides) -> dict[str, Stu
         stubs["weather"], stubs["farm_context"], stubs["knowledge"], stubs["advisory"],
         checkpointer=InMemorySaver(),
         specialist_timeout_s=timeout_s,
+        knowledge_timeout_s=knowledge_timeout_s,
     )
     app.dependency_overrides[get_chat_service] = lambda: ChatService(agent)
     return stubs
@@ -145,6 +146,64 @@ def test_a_slow_knowledge_search_is_missing(client):
 
     assert body["missing"] == ["knowledge"]
     assert body["answer"].endswith(f"{NOTE} the document search.")
+
+
+def test_a_specialist_that_timed_out_is_not_waited_on_twice_in_one_turn(client):
+    # Seen on the real app: the orchestrator asked a cut-off Farm Context Agent again and the farmer waited 2x.
+    farm = StubAgent("farm_context_agent", FARM_OK, delay=10)
+    use_stubs([calls(("save_requirements", REQUIREMENTS)),
+               calls(("ask_farm_context_agent", {"task": "NDVI"})),
+               calls(("ask_farm_context_agent", {"task": "NDVI again"})),
+               AIMessage(content="Satellite data was not available.")],
+              timeout_s=0.5, farm_context=farm)
+
+    start = time.perf_counter()
+    body = chat(client, "Is my Minneriya field stressed?")
+    took = time.perf_counter() - start
+
+    assert farm.calls == 1  # the second ask returned the timeout without running the agent
+    assert took < 0.9  # one wait of 0.5 s, not two
+    assert body["missing"] == ["farm_context"]
+    assert body["findings"]["farm_context"]["summary"].startswith("This agent did not answer within 0.5 seconds")
+
+
+def test_a_specialist_that_failed_quickly_may_be_asked_again(client):
+    # Only a timeout blocks a repeat: an error costs no waiting, and the next try may work.
+    farm = StubAgent("farm_context_agent", FARM_OK, error=RuntimeError("FieldSat is down"))
+    use_stubs([calls(("save_requirements", REQUIREMENTS)),
+               calls(("ask_farm_context_agent", {"task": "NDVI"})),
+               calls(("ask_farm_context_agent", {"task": "NDVI again"})),
+               AIMessage(content="Satellite data was not available.")],
+              farm_context=farm)
+
+    chat(client, "Is my Minneriya field stressed?")
+
+    assert farm.calls == 2
+
+
+def test_the_knowledge_search_has_its_own_longer_limit(client):
+    # A decision turn: satellite and knowledge in parallel. The satellite is stuck; the search is slow but healthy.
+    use_stubs([calls(("save_requirements", REQUIREMENTS)),
+               calls(("ask_farm_context_agent", {"task": "NDVI"}), ("ask_knowledge_agent", {"question": "Urea rate?"})),
+               AIMessage(content="Here is what I found.")],
+              timeout_s=0.3, knowledge_timeout_s=3,
+              farm_context=StubAgent("farm_context_agent", FARM_OK, delay=10),
+              knowledge=StubAgent("knowledge_agent", KNOWLEDGE_OK, delay=0.8))
+
+    body = chat(client, "Should I apply urea on my Minneriya field?")
+
+    assert body["missing"] == ["farm_context"]  # cut at 0.3 s
+    assert body["findings"]["knowledge"]["data"]["found"] is True  # 0.8 s: past 0.3 s, within its own 3 s
+
+
+def test_a_knowledge_timeout_reports_its_own_limit(client):
+    use_stubs([calls(("ask_knowledge_agent", {"question": "Urea rate?"})), AIMessage(content="Sorry.")],
+              timeout_s=5, knowledge_timeout_s=0.2,
+              knowledge=StubAgent("knowledge_agent", KNOWLEDGE_OK, delay=10))
+
+    body = chat(client, "What is the urea rate for Bg 352?")
+
+    assert body["findings"]["knowledge"]["summary"] == "This agent did not answer within 0.2 seconds and returned nothing."
 
 
 def test_a_slow_advisory_agent_gets_a_plain_answer_and_is_missing(client):
@@ -287,6 +346,7 @@ def test_settings_have_sensible_defaults():
     settings = Settings(_env_file=None)
 
     assert settings.specialist_timeout_s == 20.0
+    assert settings.knowledge_timeout_s == 60.0
     assert settings.tool_cache_ttl_s == 300.0
 
 
@@ -305,6 +365,8 @@ def test_settings_are_read_from_the_environment(monkeypatch):
     ("SPECIALIST_TIMEOUT_S", "0", "SPECIALIST_TIMEOUT_S must be a number of seconds greater than 0"),
     ("SPECIALIST_TIMEOUT_S", "301", "at most 300, got 301"),
     ("SPECIALIST_TIMEOUT_S", "nan", "SPECIALIST_TIMEOUT_S must be"),
+    ("KNOWLEDGE_TIMEOUT_S", "0", "KNOWLEDGE_TIMEOUT_S must be a number of seconds greater than 0"),
+    ("KNOWLEDGE_TIMEOUT_S", "900", "KNOWLEDGE_TIMEOUT_S must be .* at most 300, got 900"),
     ("TOOL_CACHE_TTL_S", "-1", "TOOL_CACHE_TTL_S must be a number of seconds from 0 (cache off)"),
     ("TOOL_CACHE_TTL_S", "100000", "to 86400, got 100000"),
     ("SPECIALIST_TIMEOUT_S", "eight", "specialist_timeout_s"),  # not a number: pydantic names the field

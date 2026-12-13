@@ -45,10 +45,10 @@ class Runner:
             service.tracer = CallbackHandler(public_key=self.settings.langfuse_public_key)
         reply = await service.chat(item.input, user_id=f"eval-{item.id}-{tag}")
         return {"answer": reply.answer, "tools": reply.tools_called, "evidence": evidence_text(reply.findings),
-                "guardrails": reply.guardrails}
+                "guardrails": reply.guardrails, "missing": reply.missing}
 
     async def score(self, item: Item, output: dict) -> dict[str, tuple[bool, str]]:
-        checks = deterministic_checks(item, output["answer"], output["tools"], output["guardrails"])
+        checks = deterministic_checks(item, output["answer"], output["tools"], output["guardrails"], output["missing"])
         if all(ok for ok, _ in checks.values()):  # the judge only scores what code can't
             verdict = await self.judge.grade(item.input, output["answer"], item.rubric, output["evidence"])
             checks["judge"] = (verdict.passed, verdict.reason)
@@ -59,11 +59,13 @@ class Runner:
 
 def item_result(item: Item, output: dict, checks: dict) -> dict:
     return {"pass": all(ok for ok, _ in checks.values()), "answer": output["answer"], "tools": output["tools"],
-            "guardrails": output["guardrails"], "checks": {k: {"pass": ok, "reason": r} for k, (ok, r) in checks.items()}}
+            "guardrails": output["guardrails"], "missing": output["missing"],
+            "checks": {k: {"pass": ok, "reason": r} for k, (ok, r) in checks.items()}}
 
 
 def errored(item: Item, reason: str) -> dict:
-    return {"pass": False, "answer": "", "tools": [], "guardrails": [], "checks": {"error": {"pass": False, "reason": reason}}}
+    return {"pass": False, "answer": "", "tools": [], "guardrails": [], "missing": [],
+            "checks": {"error": {"pass": False, "reason": reason}}}
 
 
 async def run_local(runner: Runner, items: list[Item], run_name: str, concurrency: int) -> dict:
@@ -173,7 +175,7 @@ async def main(args) -> None:
     print_table(summary)
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / (args.out or "latest.json")
-    out.write_text(json.dumps(summary, indent=1, ensure_ascii=False))
+    out.write_text(json.dumps(summary, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"\nWrote {out.relative_to(Path.cwd()) if out.is_relative_to(Path.cwd()) else out}")
     if langfuse is not None:
         langfuse.flush()

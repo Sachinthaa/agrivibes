@@ -52,7 +52,18 @@ cp .env.example .env && chmod 600 .env && nano .env
 | `LANGFUSE_ENVIRONMENT` | no | `compose.yaml` already sets `production` for the backend |
 | `GUARDRAILS` | no | `true` (default). All Case 3 guards and the baseline guards. **Keep it on in production** |
 | `MODERATION` | no | `false` only if the key can't call the Moderations endpoint |
+| `SPECIALIST_TIMEOUT_S` | no | `20`. Case 2: limit for the Weather, Farm Context and Advisory agents. Set `12` only while recording the `SL-PADDY-SLOW` demo |
+| `KNOWLEDGE_TIMEOUT_S` | no | `60`. Case 2: limit for the document search |
+| `TOOL_CACHE_TTL_S` | no | `300`. Case 2: FieldSat cache lifetime; `0` turns it off |
 | `FRONTEND_PORT` | no | `7860` |
+
+A bad Case 2 value stops the backend at startup with a message naming the variable, visible in
+`docker compose logs backend`. Every specialist run logs its time (`specialist weather_agent took 8.1s (limit 20s)`),
+so check the limits on the server with `docker compose logs backend | grep "specialist .* took"`. The demo field
+`SL-PADDY-SLOW` only exists when FieldSat runs with `--demo` (the image's default command serves live data). To
+show it on the server, add `command: ["fieldsat", "--demo", "--transport", "http", "--host", "0.0.0.0", "--port",
+"8001"]` to the `fieldsat` service for the recording (`--host 0.0.0.0`, because the CLI listens on 127.0.0.1 by
+default and the backend container couldn't reach it), then remove it and run `docker compose up -d` again.
 
 `.env` is in `.gitignore` and in every `.dockerignore`, so it never reaches the repository or an image. Compose
 passes it to the containers at runtime through `env_file`.

@@ -5,7 +5,12 @@ from langgraph.types import Checkpointer
 
 from agrivibe.agents.orchestrator.memory import AgriVibeState, FarmerContext, remember_the_farm
 from agrivibe.agents.orchestrator.prompts import SYSTEM_PROMPT
-from agrivibe.agents.orchestrator.tools import DEFAULT_SPECIALIST_TIMEOUT_S, make_specialist_tools, save_requirements
+from agrivibe.agents.orchestrator.tools import (
+    DEFAULT_KNOWLEDGE_TIMEOUT_S,
+    DEFAULT_SPECIALIST_TIMEOUT_S,
+    make_specialist_tools,
+    save_requirements,
+)
 from agrivibe.core.mcp import FieldSat, pick_tools
 
 
@@ -20,6 +25,7 @@ def build_orchestrator(
     store: BaseStore | None = None,
     guardrails=(),
     specialist_timeout_s: float = DEFAULT_SPECIALIST_TIMEOUT_S,
+    knowledge_timeout_s: float = DEFAULT_KNOWLEDGE_TIMEOUT_S,
 ):
     """Builds the orchestrator: the one agent the farmer talks to.
 
@@ -38,7 +44,8 @@ def build_orchestrator(
             farmer can ask follow-up questions.
         store: Long-term memory shared by every thread. Holds each farmer's saved field.
         guardrails: Middleware that runs before the rest (Lesson 3): moderation, PII redaction, call limits.
-        specialist_timeout_s: Each specialist's time limit (Case 2, SPECIALIST_TIMEOUT_S).
+        specialist_timeout_s: The Weather, Farm Context and Advisory agents' time limit (Case 2, SPECIALIST_TIMEOUT_S).
+        knowledge_timeout_s: The knowledge specialist's time limit (Case 2, KNOWLEDGE_TIMEOUT_S).
 
     Returns:
         A compiled agent graph. Run it with `ainvoke`, a `thread_id` and a `FarmerContext`.
@@ -47,7 +54,8 @@ def build_orchestrator(
         *pick_tools(fieldsat.tools, "list_fields"),
         save_requirements,
         *make_specialist_tools(
-            weather_agent, farm_context_agent, knowledge_agent, advisory_agent, timeout_s=specialist_timeout_s
+            weather_agent, farm_context_agent, knowledge_agent, advisory_agent,
+            timeout_s=specialist_timeout_s, knowledge_timeout_s=knowledge_timeout_s,
         ),
     ]
     return create_agent(

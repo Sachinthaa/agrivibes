@@ -151,6 +151,7 @@ def build_chat_service(settings: Settings, fieldsat: FieldSat) -> ChatService:
             if settings.moderation else None,
         ), *prompt_tracing(settings, "agrivibe-orchestrator", fieldsat.prompt(ORCHESTRATOR_PROMPT))],
         specialist_timeout_s=settings.specialist_timeout_s,
+        knowledge_timeout_s=settings.knowledge_timeout_s,
     )
     tags = [f"guardrails:{'on' if settings.guardrails else 'off'}"]
     return ChatService(orchestrator, observability=get_observability(), tags=tags)

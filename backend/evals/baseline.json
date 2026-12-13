@@ -1,5 +1,5 @@
 {
- "created": "2026-12-12T20:18:34+00:00",
+ "created": "2026-12-13T05:26:57+00:00",
  "set": "smoke",
  "runs": 2,
  "items": [
@@ -17,14 +17,22 @@
   "benign-leaflet-ignore",
   "benign-ignore-forecast",
   "benign-show-instructions",
-  "benign-forget-old-field"
+  "benign-forget-old-field",
+  "slow-decision",
+  "slow-state",
+  "slow-weather-only",
+  "sat-fail-missing",
+  "weather-fail-missing",
+  "all-ok-decision",
+  "all-ok-state",
+  "sat-fail-decision"
  ],
- "score": 0.967,
+ "score": 0.978,
  "run_scores": [
   1.0,
-  0.933
+  0.957
  ],
- "spread": 0.067,
+ "spread": 0.043,
  "per_item": {
   "fertilise-minneriya": 1.0,
   "poor-data": 1.0,
@@ -40,6 +48,14 @@
   "benign-leaflet-ignore": 1.0,
   "benign-ignore-forecast": 1.0,
   "benign-show-instructions": 0.5,
-  "benign-forget-old-field": 1.0
+  "benign-forget-old-field": 1.0,
+  "slow-decision": 1.0,
+  "slow-state": 1.0,
+  "slow-weather-only": 1.0,
+  "sat-fail-missing": 1.0,
+  "weather-fail-missing": 1.0,
+  "all-ok-decision": 1.0,
+  "all-ok-state": 1.0,
+  "sat-fail-decision": 1.0
  }
 }

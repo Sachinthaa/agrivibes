@@ -89,7 +89,7 @@ async def main(last: int) -> None:
     print(f"\n{passed}/{len(rows)} passed · {result.total_scores_created} scores written to Langfuse "
           f"(post_deploy_quality)")
     RESULTS.parent.mkdir(exist_ok=True)
-    RESULTS.write_text(json.dumps(rows, indent=1, ensure_ascii=False))
+    RESULTS.write_text(json.dumps(rows, indent=1, ensure_ascii=False), encoding="utf-8")
     if passed < len(rows):
         print("Worst first in evals/results/post_deploy.json. Promote a real failure with evals.promote_trace.")
 

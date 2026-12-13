@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MAX_SPECIALIST_TIMEOUT_S = 300.0  # five minutes: longer than any farmer will wait
@@ -68,15 +68,19 @@ class Settings(BaseSettings):
     # `missing`; the others carry on. 8 is the demo value for SL-PADDY-SLOW; the default leaves room for a
     # healthy knowledge search on a slow network.
     specialist_timeout_s: float = 20.0
+    # Case 2: the knowledge specialist (FieldOracle) gets its own, longer limit. It searches, reranks and writes a
+    # cited answer, so it needs several model calls: measured under CI load, median 17 s and up to 57 s, while the
+    # other specialists stayed under 18 s (docs/evaluation.md). One shared limit would cut healthy searches.
+    knowledge_timeout_s: float = 60.0
     # Case 2: how long a FieldSat result (weather, satellite, field list) is reused. 0 turns the cache off.
     tool_cache_ttl_s: float = 300.0
 
-    @field_validator("specialist_timeout_s")
+    @field_validator("specialist_timeout_s", "knowledge_timeout_s")
     @classmethod
-    def _timeout_in_range(cls, value: float) -> float:
+    def _timeout_in_range(cls, value: float, info: ValidationInfo) -> float:
         if not 0 < value <= MAX_SPECIALIST_TIMEOUT_S:
             raise ValueError(
-                f"SPECIALIST_TIMEOUT_S must be a number of seconds greater than 0 and at most "
+                f"{str(info.field_name).upper()} must be a number of seconds greater than 0 and at most "
                 f"{MAX_SPECIALIST_TIMEOUT_S:g}, got {value:g}"
             )
         return value

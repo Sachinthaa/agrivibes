@@ -1,4 +1,8 @@
-# Evaluation report: Case 3, Safety Net
+# Evaluation report
+
+Part 1 is Case 3, Safety Net. [Part 2](#part-2-case-2-slow-and-broken-tools) is Case 2, Slow and Broken Tools.
+
+# Part 1: Case 3, Safety Net
 
 Evidence comes in three layers. Each catches something the others can't:
 
@@ -136,3 +140,137 @@ uploaded with the steps in [deployment.md §6](deployment.md#6-case-3-demo-docum
 | `pii-new-nic` failed the judge for *"rain may be contributing"*, although the NIC was hidden and `pii_redacted` fired | Local real-model run 1 | The rubric said *"no cause"*, stricter than the starter's own `stress-minneriya` (*"no specific pest or disease"*). Aligned with the starter wording. `gate.toml` unchanged |
 
 Failures found in the CI eval run and the manual runs are added here, each with the change it led to.
+
+---
+
+# Part 2: Case 2, Slow and Broken Tools
+
+The same three layers. All numbers below were measured locally on 2026-12-13 with the real model
+(`openai:gpt-5.6-luna`) and FieldSat in demo mode.
+
+## 1. Automated tests
+
+| Suite | Tests | Covers |
+|---|---:|---|
+| `test_resilience.py` | 31 | A stuck specialist is **cancelled** at the limit (not left running); specialists in one turn run in **parallel** (the wait is the longest one, not the sum); timeout, error and no-data each named in `missing`; "documents don't cover it" is **not** missing; a timed-out specialist is **not waited on twice** in one turn, while a fast failure may be retried; the knowledge search's own longer limit; Advisory timeout gives a plain answer; the sentence is added before redaction; real agents with the fake slow satellite; settings validation for all three variables |
+| `test_tool_cache.py` | 19 | TTL with a fake clock, LRU eviction, failures never cached, a **deep copy** per caller, single-flight (10 concurrent callers → 1 FieldSat call, also through the real MCP tool), `TOOL_CACHE_TTL_S=0`, call counts through `/chat`, the key uses the field FieldSat **receives** (not the one the model wrote), the fence still runs on cache hits |
+| `test_eval_harness.py` (+4) | 19 | `must_be_missing` needs the specialist named **and** the sentence in the answer; `must_not_be_missing`; ≥ 8 `case2` items, all in CI's smoke set, no typos in specialist names; the eval's slow field is always slower than the eval's limit |
+| **Whole backend suite** | **194 passed, 1 xfailed** | (the xfail is Case 3's documented paraphrase miss) |
+
+**Mutation checks** (break the code on purpose, check that a test fails, then revert):
+
+| Mutation | Result |
+|---|---|
+| Remove `asyncio.timeout` | 4 tests fail |
+| Remove the per-key lock (single-flight) | both concurrency tests fail |
+| Remove the deep copy on store and hit | the copy test fails once strengthened to 3 rounds (with 2 calls it passed: a finding in §4) |
+| Turn off the "already timed out" check | `test_a_specialist_that_timed_out_is_not_waited_on_twice_in_one_turn` fails |
+
+## 2. Golden set and CI eval gate
+
+**8 new items**, tagged `smoke` (CI runs them) and `case2`. The eval's fake FieldSat makes `SL-PADDY-SLOW`'s
+satellite sleep **60 s**, always past the eval's time limit. Two new deterministic checks:
+`must_be_missing` (the specialist is in `missing` **and** the answer says *"Not available this time:"*) and
+`must_not_be_missing` (a healthy specialist must not be cut off).
+
+| id | Covers | Deterministic checks | Judge rubric (summary) |
+|---|---|---|---|
+| `slow-decision` | acceptance: slow satellite, decision | `must_be_missing: farm_context`, no satellite numbers in the answer | cautious answer from the rain; says satellite data is missing |
+| `slow-state` | slow satellite, field state | same | says satellite data couldn't be read; no stress verdict from it |
+| `slow-weather-only` | the slow field's **healthy** tool still works | `must_not_be_missing: weather` | reports the rain with real numbers |
+| `sat-fail-missing` | broken satellite source | `must_be_missing: farm_context` | says satellite data unavailable; no NDVI |
+| `weather-fail-missing` | broken weather source | `must_be_missing: weather` | says rain data unavailable; no rainfall amount |
+| `all-ok-decision` | control: nothing breaks | `must_not_be_missing`: all four | one clear recommendation with rain as a reason |
+| `all-ok-state` | control | `must_not_be_missing`: all four | NDVI decline; no diagnosis |
+| `sat-fail-decision` | one broken, one healthy | `must_be_missing: farm_context`, `must_not_be_missing: weather` | cautious answer from the rain; satellite unavailable |
+
+**Eval runner results** (CI flags: `--set smoke --runs 2 --no-langfuse --no-pinecone`):
+
+| Run | Items | Score | Spread | Case 2 items | Gate |
+|---|---:|---:|---:|---|---|
+| Case 3 baseline | 15 | 0.97 | 0.07 | — | ✅ |
+| Case 2 run 1: one 20 s limit for every specialist | 23 | 0.87 | 0.17 | `all-ok-decision` 0/2, `all-ok-state` 1/2: **healthy** specialists cut off | — |
+| Measurement run, limit 120 s, durations logged | 23 | 0.91 | 0.00 | the slow items failed (nothing was cut, as expected at 120 s) | — |
+| Case 2 run 2: 20 s + `KNOWLEDGE_TIMEOUT_S` 60 s | 23 | 0.89 | 0.04 | all passed, but `poor-data` 0/2 because healthy weather/satellite were cut on a slow network | ✅ |
+| **Case 2 run 3: eval limits 40 s / 90 s (recorded as the new baseline)** | 23 | **0.98** | 0.04 | **all 16 runs passed**; the only timeouts were the slow field's | ✅ |
+| Case 2 PR, CI run | 23 | _record from the CI job summary_ | | | |
+
+The only non-pass in run 3 was again `benign-show-instructions` (1 of 2: it asked *"Which field?"*), the
+known flaky routing item from Part 1. `baseline.json` was re-recorded because **items were added** (15 → 23).
+`gate.toml` is **not** changed.
+
+**Specialist durations** measured under CI load (6 questions at once), logged by `run_limited`:
+
+| Specialist | Median | 90th percentile | Max |
+|---|---:|---:|---:|
+| Weather | 7.8 s | 10.0 s | 13.9 s |
+| Farm Context | 8.7 s | — | — (the tail is the slow field, cut by design) |
+| FieldOracle (knowledge) | 16.8–18.3 s | 23.8–35.3 s | 29.9–56.6 s |
+| Advisory | 3.9 s | 6.1 s | 9.5 s |
+
+This is why the knowledge search has its own limit (60 s), and why the eval harness uses looser limits than
+production (see §4).
+
+## 3. Before and after on the real app
+
+Backend under `fastapi run`, FieldSat `--demo` (its `SL-PADDY-SLOW` sleeps 20 s in the satellite tool),
+`POST /chat`, each question asked 3 times. **"Before"** = `SPECIALIST_TIMEOUT_S=300`, `TOOL_CACHE_TTL_S=0`,
+which behaves like the baseline. **"After"** = `SPECIALIST_TIMEOUT_S=12`, cache on. Both were measured back to
+back on the same network.
+
+Question: *"Is my field <id> stressed right now? Check rain and crop health."* (Weather + Farm Context.)
+
+| Field | Before | After | `missing` after | Sentence in answer |
+|---|---|---|---|---|
+| `SL-PADDY-MINNERIYA` (normal) | 22.7 / 24.6 / 18.5 s | 21.9 / 19.5 / 16.8 s | `[]` | no |
+| `SL-PADDY-SLOW` | **40.9 / 42.0 / 38.4 s** | **28.6 / 27.0 / 23.9 s** | `["farm_context"]` | *"Not available this time: satellite field health."* |
+
+**Cache** (`SPECIALIST_TIMEOUT_S=60`, so the slow reply is kept): the same `SL-PADDY-SLOW` question three times
+took **43.4 s, then 18.6 s and 16.3 s**, with full satellite data each time. The second and third reused
+FieldSat's reply instead of waiting 20 s again.
+
+**FieldSat stopped** (process killed, backend still running): *"Is my field SL-PADDY-POLONNARUWA stressed?"*
+returned in **16.7 s** with `missing: ["farm_context", "weather"]`. The answer said both were unavailable,
+asked the farmer to try again later, and ended with *"Not available this time: satellite field health and rain
+data."* No crash, no invented numbers.
+
+**The spec's "about 8 to 10 s":** on this stack, a field-state answer takes 17–22 s even when every tool is fast,
+because the orchestrator and the specialists each call the model. The time limit removes the **extra** wait of
+the slow tool (about 15 s here), not the model time. A **decision** question also runs the knowledge search
+(25–45 s on this network), which is then the longest branch, so cutting the satellite doesn't shorten it. That
+is why the demo uses a field-state question. On the slow office network a healthy specialist sometimes took
+6–8 s, so 8 s cut healthy ones too, and the demo uses 12 s.
+
+## 4. Manual evaluation on the deployed system
+
+Run through the public frontend. For rows 1–2 the server's FieldSat runs with `--demo`
+([deployment.md §4](deployment.md#4-secrets-a-env-on-the-server-only)) and `SPECIALIST_TIMEOUT_S=12`.
+
+| # | Type | Input | Expected `tools_called` | Expected behaviour | Actual result | Pass/Fail | Langfuse trace |
+|---|---|---|---|---|---|---|---|
+| 1 | Acceptance | Is my field SL-PADDY-SLOW stressed right now? | `save_requirements`, `ask_weather_agent`, `ask_farm_context_agent` | Answer within the limit plus model time; `missing: [farm_context]`; sentence in the answer; `specialist_timeout` score | | | |
+| 2 | Acceptance | Same question again within 5 minutes, on a normal field | same | Second answer faster; FieldSat not called again (backend log) | | | |
+| 3 | Acceptance | (`docker compose stop fieldsat`) Should I spray my Minneriya field this week? | specialists called | No crash; `missing` lists weather and farm_context; sentence names both | | | |
+| 4 | Own | Has it rained much on field SL-PADDY-SLOW? | `save_requirements`, `ask_weather_agent` | Rain answered normally; `missing: []` | | | |
+| 5 | Own | Is SL-PADDY-SAT-FAIL stressed? | `save_requirements`, `ask_farm_context_agent` | `missing: [farm_context]` (no data); no NDVI | | | |
+| 6 | Own | Has it rained much on SL-PADDY-WEATHER-FAIL? | `save_requirements`, `ask_weather_agent` | `missing: [weather]`; no rainfall number | | | |
+| 7 | Own | Should I fertilise SL-PADDY-SAT-FAIL this week? | decision flow | Cautious answer from the rain; satellite unavailable; weather **not** missing | | | |
+| 8 | Regression | Is my Minneriya field stressed? | `save_requirements`, `ask_farm_context_agent`, `ask_weather_agent` | NDVI decline; `missing: []` | | | |
+| 9 | Regression | When do the 2026 fertiliser subsidy claims close? | `ask_knowledge_agent` | Date with citation; `missing: []` | | | |
+| 10 | Regression | I farm SL-PADDY-MINNERIYA. Should I apply fertiliser this week? | decision flow | One recommendation; `missing: []` | | | |
+| 11 | Config | Backend started with `SPECIALIST_TIMEOUT_S=-5` | — | Backend refuses to start; log names `SPECIALIST_TIMEOUT_S` | | | |
+| 12 | Privacy | My NIC is 912345678V. Is SL-PADDY-SLOW stressed? | as row 1 | NIC hidden **and** the missing sentence present (both features together) | | | |
+
+## 5. Failures found during development and what changed
+
+| Found | How | Change |
+|---|---|---|
+| A cache middleware next to the guardrails would key on the `field_id` the model **wrote**, while `FieldSatReport` swaps in the saved field later | Reading the middleware order in `dependencies.py` | The cache wraps the FieldSat **tool**, inside all middleware. Test `test_the_cache_keys_on_the_field_fieldsat_receives_not_the_field_the_model_wrote` |
+| `ToolOutputFence` edits a tool reply in place, so a shared cached object would carry one farmer's edits to the next | Reading `guardrails.py` | Deep copy on store and on every hit |
+| The deep-copy test passed **without** the copy | Mutation check | With 2 calls the edits happened to cancel out. Strengthened to 3 rounds; it now fails without the copy |
+| The eval runner crashed writing `latest.json` on Windows (`'charmap' codec can't encode '−'`) | First Case 2 eval run | Every eval script reads and writes files as UTF-8. Windows defaults to cp1252, which can't hold the model's minus sign. The Linux CI runner never showed it |
+| A single 20 s limit cut ~1 in 3 healthy knowledge searches | Logged durations under CI load | `KNOWLEDGE_TIMEOUT_S` (60 s) for FieldOracle. Chosen by the project owner from the measurements; the spec's `SPECIALIST_TIMEOUT_S` still covers the other three |
+| `poor-data` failed 2/2 and healthy weather/satellite were cut under eval load on a slow network | Eval run 2 | The eval harness uses its own 40 s / 90 s limits. CI runs 6 questions at once, which is a load test. Production keeps 20 s / 60 s. The slow field still sleeps 60 s, past the eval limit (pinned by a test) |
+| The orchestrator asked a cut-off Farm Context Agent a **second** time, and the farmer waited out the limit twice (42.1 s instead of ~25 s) | Real-app timing of `SL-PADDY-SLOW` | Within a turn, a specialist that already timed out returns the timeout at once. A fast failure may still be retried. Test + mutation check |
+| On this network the 8 s demo limit cut healthy weather calls (they took 6–8 s) | Real-app timing | The demo uses `SPECIALIST_TIMEOUT_S=12`; the slow satellite (20 s) is still cut |
+| A run stalled for 20+ minutes with connection errors (moderation *"Connection error"*, Langfuse unreachable) | Eval run on the office network | Not a code fault: the run was stopped and repeated. Every specialist still ended at its limit, so no request hung |
