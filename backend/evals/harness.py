@@ -85,6 +85,7 @@ async def build_service(settings: Settings, use_pinecone: bool) -> ChatService:
         checkpointer=InMemorySaver(),
         store=InMemoryStore(),
         guardrails=orchestrator_guardrails(settings, moderate),
+        specialist_timeout_s=settings.specialist_timeout_s,
     )
     return ChatService(orchestrator)
 

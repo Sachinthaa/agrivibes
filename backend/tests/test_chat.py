@@ -32,11 +32,11 @@ def calls(*tool_calls):
     )
 
 
-def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
+def use_orchestrator(vector_store, settings=None, moderate=None, specialist_timeout_s=20.0, **replies):
     """Builds the real agents, each with a scripted model, and puts them behind POST /chat.
 
-    Pass `settings` to add the guardrails those settings ask for (Lesson 3), and `moderate`
-    to stand in for the moderation model.
+    Pass `settings` to add the guardrails those settings ask for (Lesson 3), `moderate`
+    to stand in for the moderation model, and `specialist_timeout_s` for Case 2's time limit.
 
     Returns the orchestrator and the scripted models by name, so a test can read what
     each model was sent.
@@ -56,6 +56,7 @@ def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
         checkpointer=InMemorySaver(),
         store=InMemoryStore(),
         guardrails=orchestrator_guardrails(settings, moderate) if settings else [],
+        specialist_timeout_s=specialist_timeout_s,
     )
     service = ChatService(agent)
     app.dependency_overrides[get_chat_service] = lambda: service
@@ -134,7 +135,9 @@ def test_a_failing_specialist_does_not_end_the_chat(client, vector_store):
 
     body = chat(client, "Has it rained on my Minneriya field?")
 
-    assert body["answer"] == "The weather data is unavailable right now."
+    # Case 2: the failed specialist is named in `missing`, and the answer says what was unavailable.
+    assert body["answer"] == "The weather data is unavailable right now.\n\nNot available this time: rain data."
+    assert body["missing"] == ["weather"]
     assert body["findings"]["weather"]["summary"].startswith("This agent failed")
     assert body["findings"]["weather"]["data"] == {}
 

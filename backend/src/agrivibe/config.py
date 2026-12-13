@@ -1,7 +1,10 @@
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MAX_SPECIALIST_TIMEOUT_S = 300.0  # five minutes: longer than any farmer will wait
+MAX_TOOL_CACHE_TTL_S = 86_400.0  # one day: satellite and weather data are older than that by then
 
 
 class Settings(BaseSettings):
@@ -60,3 +63,30 @@ class Settings(BaseSettings):
 
     # Lesson 3: the LLM-as-judge used by evals/ and post-deployment evaluation. Pin it; change it on purpose.
     judge_model: str = "openai:gpt-5.6-luna"
+
+    # Case 2: slow and broken tools. A specialist that takes longer than this is cancelled and reported in
+    # `missing`; the others carry on. 8 is the demo value for SL-PADDY-SLOW; the default leaves room for a
+    # healthy knowledge search on a slow network.
+    specialist_timeout_s: float = 20.0
+    # Case 2: how long a FieldSat result (weather, satellite, field list) is reused. 0 turns the cache off.
+    tool_cache_ttl_s: float = 300.0
+
+    @field_validator("specialist_timeout_s")
+    @classmethod
+    def _timeout_in_range(cls, value: float) -> float:
+        if not 0 < value <= MAX_SPECIALIST_TIMEOUT_S:
+            raise ValueError(
+                f"SPECIALIST_TIMEOUT_S must be a number of seconds greater than 0 and at most "
+                f"{MAX_SPECIALIST_TIMEOUT_S:g}, got {value:g}"
+            )
+        return value
+
+    @field_validator("tool_cache_ttl_s")
+    @classmethod
+    def _ttl_in_range(cls, value: float) -> float:
+        if not 0 <= value <= MAX_TOOL_CACHE_TTL_S:
+            raise ValueError(
+                f"TOOL_CACHE_TTL_S must be a number of seconds from 0 (cache off) to {MAX_TOOL_CACHE_TTL_S:g}, "
+                f"got {value:g}"
+            )
+        return value

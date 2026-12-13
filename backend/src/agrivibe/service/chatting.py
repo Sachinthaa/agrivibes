@@ -4,6 +4,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage
 
 from agrivibe.agents.orchestrator.memory import FarmerContext
+from agrivibe.agents.orchestrator.tools import MISSING_EVENTS, missing_note
 from agrivibe.core.guardrails import pii_types, record, redact_pii, start_recording
 from agrivibe.core.tracing import Observability, run_config
 from agrivibe.models.chat import ChatResponse
@@ -74,6 +75,12 @@ class ChatService:
             context=FarmerContext(user_id=user_id),
         )
         answer = result["messages"][-1].text
+        # Case 2: the specialists that timed out, failed or came back without data, each once, in order. The
+        # sentence is added here, not left to the model: the Advisory answer is return_direct and never passes
+        # the orchestrator's model again, so this is the one place that guarantees the farmer is told.
+        missing = list(dict.fromkeys(detail for name, detail in events if name in MISSING_EVENTS))
+        if missing:
+            answer = f"{answer}\n\n{missing_note(missing)}"
         # Last-mile redaction (Case 3). The orchestrator's PIIMiddleware only cleans what the model reads.
         # The Advisory Agent's answer is return_direct, so it reaches the farmer without passing the
         # orchestrator's output hooks, and a finding can quote a farm record. Every reply passes through here,
@@ -92,4 +99,5 @@ class ChatService:
             findings=redact_pii(result.get("findings") or {}),
             trace_id=trace_id,
             guardrails=sorted({name for name, _ in events}),
+            missing=missing,
         )
