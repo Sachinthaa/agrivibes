@@ -17,6 +17,7 @@ Every guardrail that fires calls `record(...)`. ChatService turns those records 
 trigger rate is something you can chart in production.
 """
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -33,6 +34,7 @@ from langchain.agents.middleware import (
 )
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.errors import GraphBubbleUp
 
 from agrivibe.agents.fieldoracle.tools import format_passages
 
@@ -386,6 +388,38 @@ class ToolErrorCounter(AgentMiddleware):
         if isinstance(result, ToolMessage) and result.status == "error":
             record("tool_error", f"{request.tool_call['name']}: {result.text[:200]}")
         return result
+
+
+TOOL_FAILED = (
+    "Error: {tool} could not be reached right now ({error}). Tell the farmer this information is unavailable "
+    "at the moment and do not guess it."
+)
+
+
+class ToolFailureCatcher(AgentMiddleware):
+    """Resilience (Case 2), not a guardrail: a tool that raises becomes an error reply the model can read.
+
+    The specialists already catch their own failures, but the orchestrator also calls FieldSat's list_fields
+    directly. With FieldSat down, its connection error escaped the agent and /chat returned 500 (found on the
+    deployed stack with the FieldSat container stopped). Control-flow exceptions from the graph and cancellation
+    still propagate.
+    """
+
+    async def awrap_tool_call(self, request, handler):
+        try:
+            return await handler(request)
+        except (asyncio.CancelledError, GraphBubbleUp):
+            raise
+        except Exception as error:  # noqa: BLE001 - any failure of the tool itself
+            name = request.tool_call["name"]
+            logger.warning("tool %s failed: %s: %s", name, type(error).__name__, error)
+            record("tool_error", f"{name}: {type(error).__name__}: {str(error)[:150]}")
+            return ToolMessage(
+                content=TOOL_FAILED.format(tool=name, error=type(error).__name__),
+                tool_call_id=request.tool_call["id"],
+                name=name,
+                status="error",
+            )
 
 
 class DoseRangeCheck(AgentMiddleware):

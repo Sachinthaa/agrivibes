@@ -7,6 +7,7 @@ Two kinds of test:
 """
 
 import asyncio
+import dataclasses
 import time
 
 import pytest
@@ -313,6 +314,44 @@ def test_a_failing_satellite_source_is_reported_missing(client, vector_store):
 
     assert body["missing"] == ["farm_context"]
     assert body["findings"]["farm_context"]["data"] == {}
+
+
+def unreachable_list_fields(fieldsat):
+    """The fake FieldSat with list_fields raising what the MCP client raised when the FieldSat container stopped."""
+    async def raise_connect_error(**arguments):
+        raise RuntimeError("Client failed to connect: [Errno -3] Temporary failure in name resolution")
+
+    tools = [t.model_copy(update={"coroutine": raise_connect_error}) if t.name == "list_fields" else t
+             for t in fieldsat.tools]
+    return dataclasses.replace(fieldsat, tools=tools)
+
+
+def test_fieldsat_unreachable_on_list_fields_still_answers_instead_of_500(client):
+    model = ScriptedChatModel(replies=[
+        calls(("list_fields", {})),
+        AIMessage(content="I can't reach the field service right now. Please try again later."),
+    ])
+    stubs = {name: StubAgent(f"{name}_agent", result) for name, result in
+             [("weather", WEATHER_OK), ("farm_context", FARM_OK), ("knowledge", KNOWLEDGE_OK), ("advisory", ADVISORY_OK)]}
+    agent = build_orchestrator(
+        model, unreachable_list_fields(asyncio.run(load_fake_fieldsat())),
+        stubs["weather"], stubs["farm_context"], stubs["knowledge"], stubs["advisory"],
+        checkpointer=InMemorySaver(),
+    )
+    app.dependency_overrides[get_chat_service] = lambda: ChatService(agent)
+
+    response = client.post("/chat", json={"message": "Should I spray my Minneriya field this week?",
+                                          "user_id": "farmer-001"})
+
+    assert response.status_code == 200  # was 500 before ToolFailureCatcher
+    body = response.json()
+    assert body["answer"] == "I can't reach the field service right now. Please try again later."
+    assert body["tools_called"] == ["list_fields"]
+    assert "tool_error" in body["guardrails"]
+    tool_reply = model.received[1][-1]  # what the model read back from the failed tool
+    assert tool_reply.status == "error"
+    assert "list_fields could not be reached" in tool_reply.text
+    assert "do not guess" in tool_reply.text
 
 
 def test_redaction_still_covers_an_answer_with_the_missing_note(client):

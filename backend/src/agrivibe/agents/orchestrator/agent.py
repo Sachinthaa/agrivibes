@@ -11,6 +11,7 @@ from agrivibe.agents.orchestrator.tools import (
     make_specialist_tools,
     save_requirements,
 )
+from agrivibe.core.guardrails import ToolFailureCatcher
 from agrivibe.core.mcp import FieldSat, pick_tools
 
 
@@ -62,7 +63,8 @@ def build_orchestrator(
         model,
         tools=tools,
         system_prompt=fieldsat.prompt(SYSTEM_PROMPT),
-        middleware=[*guardrails, remember_the_farm],
+        # ToolFailureCatcher last, so it sits closest to the tools: list_fields failing must not end the request.
+        middleware=[*guardrails, remember_the_farm, ToolFailureCatcher()],
         state_schema=AgriVibeState,
         context_schema=FarmerContext,
         checkpointer=checkpointer,
