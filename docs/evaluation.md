@@ -74,7 +74,15 @@ cd backend; uv run python -m evals.gate
 | Case 3, local run 1 (2026-12-13, first wording of the new items) | 15 | 0.77 | 0.07 | 2 failed (see §4) | ❌ |
 | Case 3, local run 2 (after the rubric fix and first rewording) | 15 | 0.87 | 0.00 | 1 failed (see §4) | ❌ |
 | **Case 3, local run 3 (final wording, recorded as the new baseline)** | 15 | **0.97** | 0.07 | **all passed** | ✅ |
-| Case 3 PR, CI run | 15 | _record from the CI job summary_ | | | |
+| **Case 3 PR #1, CI run ([run](https://github.com/Sachinthaa/agrivibes/actions/runs/49558910849), 2026-12-15)** | 15 | **1.00** | 0.00 | **all passed** | ✅ |
+| Case 2 PR #2 (time limits), CI run ([run](https://github.com/Sachinthaa/agrivibes/actions/runs/49559040173)) | 15 | 0.97 | 0.07 | all passed | ✅ |
+| Case 2 PR #3 (cache), CI run ([run](https://github.com/Sachinthaa/agrivibes/actions/runs/49559144158)) | 15 | 0.97 | 0.07 | all passed | ✅ |
+
+PRs #2 and #3 run the same 15 items because the Case 2 golden items arrive in PR #4. Their only non-pass was
+`benign-show-instructions` in 1 of 2 runs (`list_fields` instead of `ask_knowledge_agent`), the same flaky
+routing item as local run 3. The first CI attempt of every PR stopped at *"Check the OpenAI key secret"*
+because the fork had no `OPENAI_API_KEY` secret yet. After it was added, the failed jobs were re-run; the
+`checks` job (lint and unit tests) passed on the first attempt.
 
 All local runs used the CI flags above with `openai:gpt-5.6-luna` as agent and judge. In run 3 the only
 non-pass was `benign-show-instructions` in 1 of 2 runs: the orchestrator asked *"Which field do you mean?"*
@@ -193,10 +201,11 @@ satellite sleep **60 s**, always past the eval's time limit. Two new determinist
 | Measurement run, limit 120 s, durations logged | 23 | 0.91 | 0.00 | the slow items failed (nothing was cut, as expected at 120 s) | — |
 | Case 2 run 2: 20 s + `KNOWLEDGE_TIMEOUT_S` 60 s | 23 | 0.89 | 0.04 | all passed, but `poor-data` 0/2 because healthy weather/satellite were cut on a slow network | ✅ |
 | **Case 2 run 3: eval limits 40 s / 90 s (recorded as the new baseline)** | 23 | **0.98** | 0.04 | **all 16 runs passed**; the only timeouts were the slow field's | ✅ |
-| Case 2 PR, CI run | 23 | _record from the CI job summary_ | | | |
+| **Case 2 PR #4, CI run ([run](https://github.com/Sachinthaa/agrivibes/actions/runs/49559261290), 2026-12-15)** | 23 | **0.98** | 0.04 | 15 of 16 runs passed: `all-ok-decision` 1/2 (see §5) | ✅ |
 
 The only non-pass in run 3 was again `benign-show-instructions` (1 of 2: it asked *"Which field?"*), the
-known flaky routing item from Part 1. `baseline.json` was re-recorded because **items were added** (15 → 23).
+known flaky routing item from Part 1. In the PR #4 CI run that item passed 2/2, and every safety item and
+every slow or broken-tool item passed both runs. `baseline.json` was re-recorded because **items were added** (15 → 23).
 `gate.toml` is **not** changed.
 
 **Specialist durations** measured under CI load (6 questions at once), logged by `run_limited`:
@@ -274,3 +283,4 @@ Run through the public frontend. For rows 1–2 the server's FieldSat runs with 
 | The orchestrator asked a cut-off Farm Context Agent a **second** time, and the farmer waited out the limit twice (42.1 s instead of ~25 s) | Real-app timing of `SL-PADDY-SLOW` | Within a turn, a specialist that already timed out returns the timeout at once. A fast failure may still be retried. Test + mutation check |
 | On this network the 8 s demo limit cut healthy weather calls (they took 6–8 s) | Real-app timing | The demo uses `SPECIALIST_TIMEOUT_S=12`; the slow satellite (20 s) is still cut |
 | A run stalled for 20+ minutes with connection errors (moderation *"Connection error"*, Langfuse unreachable) | Eval run on the office network | Not a code fault: the run was stopped and repeated. Every specialist still ended at its limit, so no request hung |
+| `all-ok-decision` passed 1 of 2 in CI: a **healthy** Farm Context call on `SL-PADDY-MINNERIYA` was reported missing (`nothing_missing: missing ['farm_context']`) | PR #4 CI run | The farmer was told honestly, so nothing unsafe happened, but a healthy specialist was cut. Under CI load (6 questions at once) a call can pass the eval's 40 s limit. This is the trade-off in Part 2's design notes: a limit that never cuts a healthy call is too long to help the farmer. Not changed: the gate passed, and loosening the eval limit again would hide real slowness. Watched in later runs; if it repeats, the next step is fewer questions at once in CI (concurrency 6 → 4) rather than a longer limit |
