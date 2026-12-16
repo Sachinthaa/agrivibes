@@ -78,6 +78,8 @@ Copy `.env.example` to `.env` (never commit it).
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `OPENAI_API_KEY` | yes | — | Chat model, embeddings, moderation |
+| `CHAT_MODEL` | depends on the key | `openai:gpt-5.6-luna` | The model every agent uses. The course keys retired `gpt-5.6-luna` on 2026-12-16: with a course key, set `openai:gpt-6-luna` (the deployed app runs this) |
+| `JUDGE_MODEL` | for evals | `openai:gpt-5.6-luna` | The LLM judge in `evals/` and `post_deploy.py`. Set it together with `CHAT_MODEL`. The farmers' answers never use it |
 | `PINECONE_API_KEY` | yes | — | Knowledge index and reranker |
 | `COPERNICUS_CLIENT_ID`, `COPERNICUS_CLIENT_SECRET` | yes | — | FieldSat satellite data |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | yes (project rule) | — | Traces and guardrail scores |
@@ -90,7 +92,8 @@ Copy `.env.example` to `.env` (never commit it).
 | `FRONTEND_PORT` | no | `7860` | Public port of the frontend |
 
 Case 3 adds no new variables. Case 2's three are validated at startup: a bad value stops the app with a
-message that names the variable.
+message that names the variable. `CHAT_MODEL` and `JUDGE_MODEL` come from the starter code; switching the model is
+a setting, not a code change.
 
 ## Tests
 
