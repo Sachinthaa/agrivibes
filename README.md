@@ -21,7 +21,7 @@ See [docs/extension.md](docs/extension.md) (design), [docs/evaluation.md](docs/e
 | What | Where |
 |---|---|
 | Deployed app (AWS EC2, Docker Compose) | http://52.64.76.21:7860 |
-| Demo video (acceptance examples, a failure scenario and Langfuse traces) | [docs/demo-video.mp4](docs/demo-video.mp4) |
+| Demo video (acceptance examples, a failure scenario and Langfuse traces) | [Watch on Google Drive](https://drive.google.com/file/d/1lHevdkBVF5t8QoQS1IF_zW5BkETSoIHO/view?usp=sharing) (plays in the browser); a copy is in [docs/demo-video.mp4](docs/demo-video.mp4) (download) |
 | Design notes, with non-goals and acceptance criteria | [docs/extension.md](docs/extension.md), [docs/design/](docs/design/) |
 | Evaluation report: tests, CI gate results, manual runs on the deployed system | [docs/evaluation.md](docs/evaluation.md) |
 | Deployment guide, cost control and teardown | [docs/deployment.md](docs/deployment.md) |
