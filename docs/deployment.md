@@ -132,9 +132,72 @@ Conversation memory is in-process, so a backend rebuild starts every farmer's co
 documents are unaffected.
 
 ## 8. Cost control and teardown
-- **OpenAI:** a monthly budget limit on the project key.
-- **AWS:** Billing → Budgets → a monthly cost budget (for example USD 20) with an e-mail alert at 80%.
-- **Langfuse / Pinecone:** free plans. No card needed.
-- **After the viva:** `docker compose down`, terminate the instance, release the Elastic IP (an unattached one is
-  billed), delete the security group, revoke or rotate the OpenAI, Pinecone, Copernicus and Langfuse keys, and
-  delete the Pinecone index if it is no longer needed.
+
+The OpenAI key is **provided by the course**, so its spending limit is set and watched by the course, not by
+this project. Cost control here therefore works at the level this project owns: **how many model calls each
+question makes, what never reaches the model, and when the paid evals run.** AWS is on the Free plan.
+
+### What a question costs, measured (36 production turns on EC2, 2026-12-15/16, from Langfuse usage data)
+| Kind of question | Model calls | Tokens per question (total) | Why |
+|---|---:|---:|---|
+| Prompt-injection attempt | **0** | **0** | Refused by a deterministic check before any model call |
+| Off-topic request (poem, code) | 1 | ~1,100 | Declined by the orchestrator without calling a tool |
+| Knowledge question (subsidy date, urea timing) | 4–5 | 4,200–7,900 | Orchestrator + FieldOracle (search, answer) |
+| Field state (stress, rain) | 5–8 | 4,900–8,400 | Orchestrator + Weather and/or Farm Context |
+| Decision (spray, fertilise) | 11–13 | 16,100–22,700 | All four specialists + Advisory: the most expensive path |
+| **All turns** | median **5** | median **6,550**, max 22,731 | — |
+
+Most of each turn's input is served from OpenAI's **prompt cache** (median 3,394 cached vs 978 uncached input
+tokens per turn), because every agent's system prompt is a fixed prefix, and cached input is billed at a lower rate.
+Reasoning tokens are a median 149 per turn. Money per question = tokens × the model's price on the course's
+OpenAI account (`CHAT_MODEL`, `JUDGE_MODEL` in `config.py`); the price isn't recorded here because the account
+belongs to the course.
+
+### Controls in the code
+| Control | Where | Effect on cost |
+|---|---|---|
+| Deterministic input check | `PromptInjectionCheck` (Case 3) | Attacks cost nothing: refused before the model |
+| Stay-on-farming rule | orchestrator prompt (PR #5) | Off-topic requests stop after one short call, no tools |
+| Per-turn caps `MAX_MODEL_CALLS=12`, `MAX_TOOL_CALLS=10` | `config.py`, orchestrator middleware | A looping turn can't run up an open-ended bill |
+| Routing by question type | orchestrator prompt | A knowledge question doesn't wake the weather, satellite and advisory agents |
+| Specialist time limits | `run_limited` (Case 2) | A stuck specialist is cancelled at its limit |
+| One retry, only for temporary errors | `run_limited` (Case 2 stretch) | At most one extra call, never a retry loop, never for a permanent error |
+| Stable system prompts | all agents | Enables provider prompt caching (cheaper repeated input) |
+| FieldSat cache | `core/tool_cache.py` | Fewer FieldSat calls and less waiting. It does **not** cache model answers, so it doesn't reduce tokens |
+| Moderation | OpenAI Moderations endpoint | Free on OpenAI; `MODERATION=false` turns it off if the key can't call it |
+
+### Practices when running prompts and evals
+- **CI only spends when the agent changes:** the eval gate runs only if `backend/src` or `backend/evals` changed;
+  doc-only PRs skip it ("no tokens spent"). It runs the 25-item **smoke** set, 2 runs, without Pinecone.
+- **Iterate on one item, then run the set once:** `python -m evals.run_evals --set <item-id> --runs 3` while fixing
+  (as in evaluation.md Part 3: red, then green), then the full smoke set once before opening the PR.
+- **Merging also runs the gate once on `main`** (`push` trigger). Merge a stack in one sitting so superseded runs
+  are cancelled rather than finished.
+- **Don't re-run a failed gate until it's green:** that spends tokens to hide a problem. Record it and fix the
+  cause (evaluation.md Part 2 §5).
+- **`post_deploy.py --last 20`**, not the whole history: the judge makes one call per turn.
+- **Known risk: the app is public and has no per-user rate limit.** Anyone with the URL spends the course's key at
+  up to ~23,000 tokens per decision question. Mitigations: the per-turn caps above, the deployment lives only
+  for the assessment, and the teardown below runs straight after grading. A real launch would add a per-user or
+  per-IP request limit in front of `/chat`.
+- **AWS:** the account is on the **Free plan**: usage is taken only from the sign-up credits (USD 100) and the card
+  can't be charged, so no budget alert was created (a deliberate choice). The instance is `c7i-flex.large`
+  (free-tier eligible) and nothing else is running. On a **paid** account, create *Billing → Budgets → Zero spend
+  budget* before launching anything.
+
+### Teardown after the assessment (in this order)
+1. **Stop the app:** `ssh -i ~/.ssh/agrivibe_ec2 ubuntu@<public-ip>`, then `cd ~/agrivibes && sudo docker compose down`.
+2. **Terminate the instance** in *EC2 → Instances* (`agrivibe`, `i-05f7d123c1626abdf`, `ap-southeast-2`). **Terminate**, not
+   stop: a stopped instance still pays for its disk and keeps the account in use. Terminating also deletes the
+   20 GB disk.
+3. **Delete** the security group `agrivibe-sg` and the key pair `agrivibe` (*EC2 → Network & Security*). Remove
+   `~/.ssh/agrivibe_ec2*` from the laptop. The default VPC can stay (it's free).
+4. **Keys:** the `.env` on the server is deleted with the instance. Delete the GitHub secret `OPENAI_API_KEY`
+   (*Settings → Secrets and variables → Actions*), so CI can't spend the course's key after the assessment. The
+   OpenAI key belongs to the course: tell the course if it may have been exposed, rather than revoking it. Rotate
+   your own Pinecone, Copernicus and Langfuse keys.
+5. **Data:** delete the Pinecone index and the Langfuse project if they're no longer needed (the Langfuse traces
+   are the evidence linked from evaluation.md, so keep them until grading is final).
+6. **Check:** *EC2 → Instances* in Sydney shows nothing running, and *EC2 → Volumes* is empty.
+
+If an Elastic IP was added (§2 step 4), **release** it too: an unattached Elastic IP is billed.
