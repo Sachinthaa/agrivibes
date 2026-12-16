@@ -159,6 +159,8 @@ wraps FieldSat's tools. The orchestrator never knows either exists. **API:** `Ch
 | The eval harness uses **looser limits** (40 s / 90 s) | CI asks 6 questions at once, so up to ~18 specialists call the model together. With 20 s, healthy weather and satellite specialists were cut off on a slow network, and `poor-data` failed. The eval checks *that* a stuck tool is cut and reported. Its fake slow field sleeps 60 s, always past the eval limit (pinned by a test). Production keeps 20 s / 60 s |
 | A specialist that timed out is **not waited on twice** in one turn | On the real app, the orchestrator once asked a cut-off Farm Context Agent again, so the farmer waited out the limit twice (42 s instead of 25 s). The second ask now returns the timeout at once. A fast *failure* may still be retried, because retrying costs no waiting |
 | Every specialist run's duration is logged | `specialist weather_agent took 8.1s (limit 20s)`. The limits are set from data, and can be checked after deployment |
+| **One retry**, only for errors that look temporary, **inside the same time limit** (stretch) | Added after FieldOracle's model once returned a malformed structured answer on EC2. `looks_temporary` matches by class name (connection and provider errors, `StructuredOutputValidationError`) and MCP's *"failed to connect"*, following wrapped causes, so no provider SDK is imported. A bad key, a bad request or a bug fails the same way every time, so retrying would only waste the farmer's time. The retry runs inside the specialist's `asyncio.timeout`, so `SPECIALIST_TIMEOUT_S` stays a hard upper bound, and it is recorded as `specialist_retried` |
+| The orchestrator's own tool calls go through `ToolFailureCatcher` | Found on EC2: with FieldSat stopped, the orchestrator's direct `list_fields` call raised and `/chat` returned 500. A failing tool now becomes an error reply the model reads (*"unavailable… do not guess"*) |
 
 ## 4. Alternatives considered
 | Alternative | Why not |
@@ -177,8 +179,9 @@ wraps FieldSat's tools. The orchestrator never knows either exists. **API:** `Ch
 - **The spec's "about 8 to 10 s":** on this stack a decision answer takes about 30 s even when every tool is fast
   (several model calls). The time limit removes the *extra* wait of a slow tool, not the model time. Both
   numbers are reported in evaluation.md.
-- **Retries:** no automatic retry was added. A retry inside the time limit is the natural next step for
-  temporary errors (connection reset, HTTP 5xx), never for `ToolError`.
+- **Retries:** one retry, only for errors that look temporary. The list of temporary errors is a judgement:
+  a new provider error class won't be retried until it's added. No backoff wait: inside a 20 s budget an
+  immediate second try is the only one that fits.
 
 ## 6. Files
 `agents/orchestrator/tools.py` (time limits, missing events, sentence), `agents/orchestrator/agent.py` and

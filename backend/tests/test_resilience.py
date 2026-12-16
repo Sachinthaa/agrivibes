@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from agrivibe.agents.fieldoracle.schemas import CitedAnswer, CitedSentence
 from agrivibe.agents.fieldsat import FieldReport
 from agrivibe.agents.orchestrator import build_orchestrator
-from agrivibe.agents.orchestrator.tools import missing_note
+from agrivibe.agents.orchestrator.tools import looks_temporary, missing_note
 from agrivibe.config import Settings
 from agrivibe.dependencies import get_chat_service
 from agrivibe.main import app
@@ -229,6 +229,106 @@ def test_a_specialist_that_raises_is_missing(client):
     assert body["missing"] == ["weather"]
     assert "specialist_failed" in body["guardrails"]
     assert body["findings"]["weather"]["summary"].startswith("This agent failed")
+
+
+# --- One retry for errors that look temporary (stretch) ------------------------------------------------------
+
+
+class StructuredOutputValidationError(Exception):
+    """Same class name as LangChain's: the error FieldOracle raised on EC2 when the model's answer didn't parse."""
+
+
+class FlakyAgent(StubAgent):
+    """Fails on its first `failures` calls, then answers."""
+
+    def __init__(self, name, result, error, failures=1, delay=0.0):
+        super().__init__(name, result, delay=delay)
+        self.first_error, self.failures = error, failures
+
+    async def ainvoke(self, payload, **kwargs):
+        self.error = self.first_error if self.calls < self.failures else None
+        return await super().ainvoke(payload, **kwargs)
+
+
+def test_a_temporary_error_is_retried_once_and_the_specialist_is_not_missing(client):
+    weather = FlakyAgent("weather_agent", WEATHER_OK, ConnectionError("connection reset"))
+    use_stubs(STATE_TURN, weather=weather)
+
+    body = chat(client, "Is my Minneriya field stressed?")
+
+    assert weather.calls == 2
+    assert body["missing"] == []
+    assert body["findings"]["weather"]["data"] == {"rainfall_forecast_next_48_hours_mm": 46.0}
+    assert "specialist_retried" in body["guardrails"]
+    assert NOTE not in body["answer"]
+
+
+def test_a_malformed_structured_answer_is_retried(client):
+    knowledge = FlakyAgent("knowledge_agent", KNOWLEDGE_OK, StructuredOutputValidationError("CitedAnswer: missing"))
+    use_stubs([calls(("ask_knowledge_agent", {"question": "Urea rate?"})), AIMessage(content="Apply 50 kg/ha.")],
+              knowledge=knowledge)
+
+    body = chat(client, "What is the urea rate?")
+
+    assert knowledge.calls == 2
+    assert body["missing"] == []
+
+
+def test_a_temporary_error_is_retried_only_once(client):
+    weather = FlakyAgent("weather_agent", WEATHER_OK, ConnectionError("still down"), failures=5)
+    use_stubs(STATE_TURN, weather=weather)
+
+    body = chat(client, "Is my Minneriya field stressed?")
+
+    assert weather.calls == 2  # one retry, not a loop
+    assert body["missing"] == ["weather"]
+    assert "specialist_failed" in body["guardrails"]
+
+
+def test_an_error_that_is_not_temporary_is_not_retried(client):
+    weather = FlakyAgent("weather_agent", WEATHER_OK, ValueError("bad field id"))
+    use_stubs(STATE_TURN, weather=weather)
+
+    body = chat(client, "Is my Minneriya field stressed?")
+
+    assert weather.calls == 1
+    assert body["missing"] == ["weather"]
+    assert "specialist_retried" not in body["guardrails"]
+
+
+def test_the_retry_stays_inside_the_time_limit(client):
+    # The first try fails after 0.2 s; the retry would take another 0.2 s, past the 0.3 s limit.
+    weather = FlakyAgent("weather_agent", WEATHER_OK, ConnectionError("blip"), delay=0.2)
+    use_stubs(STATE_TURN, timeout_s=0.3, weather=weather)
+
+    body, seconds = timed_chat(client, "Is my Minneriya field stressed?")
+
+    assert weather.calls == 2 and weather.cancelled
+    assert body["missing"] == ["weather"]
+    assert "specialist_timeout" in body["guardrails"]
+    assert seconds < 2
+
+
+@pytest.mark.parametrize("error, temporary", [
+    (ConnectionError("reset"), True),
+    (StructuredOutputValidationError("did not parse"), True),
+    (RuntimeError("Client failed to connect: [Errno -3] Temporary failure in name resolution"), True),
+    (ValueError("bad input"), False),
+    (RuntimeError("boom"), False),
+    (KeyError("structured_response"), False),
+])
+def test_which_errors_look_temporary(error, temporary):
+    assert looks_temporary(error) is temporary
+
+
+def test_a_temporary_cause_deep_inside_a_wrapped_error_is_found():
+    try:
+        try:
+            raise ConnectionError("name resolution")
+        except ConnectionError as cause:
+            raise ExceptionGroup("mcp session", [RuntimeError("session ended")]) from cause
+    except ExceptionGroup as wrapped:
+        assert looks_temporary(wrapped)
 
 
 def test_a_fieldsat_specialist_without_data_is_missing(client):

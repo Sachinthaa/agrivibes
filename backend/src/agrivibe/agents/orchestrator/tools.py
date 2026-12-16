@@ -7,6 +7,7 @@ specialist's report to the findings.
 
 Case 2: every specialist runs under its own time limit. One that times out, fails, or (Weather and Farm
 Context) comes back without data is recorded as missing, so /chat can name it and the answer can say so.
+An error that looks temporary is retried once, inside the same limit (the brief's stretch item).
 """
 
 import asyncio
@@ -30,6 +31,41 @@ DEFAULT_KNOWLEDGE_TIMEOUT_S = 60.0
 # Case 2: the events that make a specialist "missing". The event detail is the specialist's name.
 SPECIALIST_TIMEOUT, SPECIALIST_FAILED, SPECIALIST_NO_DATA = "specialist_timeout", "specialist_failed", "specialist_no_data"
 MISSING_EVENTS = (SPECIALIST_TIMEOUT, SPECIALIST_FAILED, SPECIALIST_NO_DATA)
+# Case 2 stretch: a specialist was asked a second time after an error that looked temporary. Not "missing".
+SPECIALIST_RETRIED = "specialist_retried"
+
+# Errors that usually go away if you ask again: the network or a provider blinked, or the model returned a
+# malformed structured answer. Matched by class name, so no provider SDK has to be imported here. Anything
+# else (a bad key, a bad request, a bug) fails the same way every time and is not retried.
+TEMPORARY_ERRORS = frozenset({
+    "StructuredOutputValidationError",  # the model's structured answer didn't parse (seen on EC2, FieldOracle)
+    "APIConnectionError", "APITimeoutError", "RateLimitError", "InternalServerError",  # OpenAI
+    "ConnectError", "ReadError", "ReadTimeout", "RemoteProtocolError",  # httpx, under the MCP client
+    "ConnectionError", "ConnectionResetError",
+})
+
+
+def looks_temporary(error: BaseException) -> bool:
+    """True when `error`, or an error that caused it, is one that usually succeeds on a second try.
+
+    Follows __cause__ and __context__ and looks inside exception groups, because the MCP client wraps a
+    connection error several layers deep (seen on EC2: RuntimeError("Client failed to connect…") from httpx's
+    ConnectError).
+    """
+    seen: set[int] = set()
+    todo: list[BaseException] = [error]
+    while todo:
+        current = todo.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if type(current).__name__ in TEMPORARY_ERRORS:
+            return True
+        if isinstance(current, RuntimeError) and "failed to connect" in str(current).lower():
+            return True
+        todo.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+        todo.extend(getattr(current, "exceptions", ()))  # ExceptionGroup
+    return False
 
 # What each specialist provides, in the farmer's words, for the "not available" sentence.
 SPECIALIST_LABELS = {
@@ -144,12 +180,24 @@ def make_specialist_tools(
     async def run_limited(agent, limit_s: float, payload: dict, **kwargs) -> dict:
         """Runs a specialist under its time limit. asyncio.timeout cancels it when the time is up.
 
+        An error that looks temporary (see looks_temporary) gets **one** retry, inside the same time limit, so a
+        retry never makes the farmer wait longer than SPECIALIST_TIMEOUT_S. Any other error, or a second failure,
+        is raised to the caller, which reports the specialist as missing.
+
         Every run's duration is logged, so the limits can be set from measured times, not guessed.
         """
         start = time.perf_counter()
         try:
             async with asyncio.timeout(limit_s):
-                return await agent.ainvoke(payload, **kwargs)
+                try:
+                    return await agent.ainvoke(payload, **kwargs)
+                except Exception as error:
+                    if not looks_temporary(error):
+                        raise
+                    logger.warning("%s failed with %s, which looks temporary: retrying once",
+                                   agent.name, type(error).__name__)
+                    record(SPECIALIST_RETRIED, f"{agent.name}: {type(error).__name__}")
+                    return await agent.ainvoke(payload, **kwargs)
         finally:
             logger.info("specialist %s took %.1fs (limit %gs)", agent.name, time.perf_counter() - start, limit_s)
 
