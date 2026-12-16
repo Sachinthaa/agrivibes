@@ -4,8 +4,12 @@ This is LangChain's subagents pattern: each tool runs its specialist with `ainvo
 hands back the answer. The tools also connect the specialists to central memory (see
 memory.py): they read the saved requirements into the specialist's task and write the
 specialist's report to the findings.
+
+Case 2: every specialist runs under its own time limit. One that times out, fails, or (Weather and Farm
+Context) comes back without data is recorded as missing, so /chat can name it and the answer can say so.
 """
 
+import asyncio
 import json
 import logging
 
@@ -15,8 +19,32 @@ from langgraph.types import Command
 
 from agrivibe.agents.fieldsat import FieldContext
 from agrivibe.agents.orchestrator.memory import AgriVibeState, FarmerContext, Finding, Requirements
+from agrivibe.core.guardrails import record
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_SPECIALIST_TIMEOUT_S = 20.0  # the Settings default; tests and the eval harness pass their own
+
+# Case 2: the events that make a specialist "missing". The event detail is the specialist's name.
+SPECIALIST_TIMEOUT, SPECIALIST_FAILED, SPECIALIST_NO_DATA = "specialist_timeout", "specialist_failed", "specialist_no_data"
+MISSING_EVENTS = (SPECIALIST_TIMEOUT, SPECIALIST_FAILED, SPECIALIST_NO_DATA)
+
+# What each specialist provides, in the farmer's words, for the "not available" sentence.
+SPECIALIST_LABELS = {
+    "weather": "rain data",
+    "farm_context": "satellite field health",
+    "knowledge": "the document search",
+    "advisory": "the final recommendation",
+}
+
+
+def missing_note(missing: list[str]) -> str:
+    """The sentence added to an answer when specialists are missing, for example
+    "Not available this time: satellite field health and rain data."
+    """
+    labels = [SPECIALIST_LABELS.get(name, name) for name in missing]
+    listed = labels[0] if len(labels) == 1 else f"{', '.join(labels[:-1])} and {labels[-1]}"
+    return f"Not available this time: {listed}."
 
 
 def brief(task: str, requirements: Requirements | None) -> str:
@@ -41,6 +69,11 @@ def as_text(finding: Finding) -> str:
 def failed(error: Exception) -> Finding:
     """The finding for a specialist that raised, so one broken specialist does not end the whole answer."""
     return Finding(summary=f"This agent failed and returned nothing ({error}).", data={})
+
+
+def timed_out(timeout_s: float) -> Finding:
+    """The finding for a specialist that ran out of time. The orchestrator carries on without it."""
+    return Finding(summary=f"This agent did not answer within {timeout_s:g} seconds and returned nothing.", data={})
 
 
 def save_finding(name: str, finding: Finding, runtime: ToolRuntime) -> Command:
@@ -77,7 +110,13 @@ def save_requirements(
     })
 
 
-def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent) -> list[BaseTool]:
+def make_specialist_tools(
+    weather_agent,
+    farm_context_agent,
+    knowledge_agent,
+    advisory_agent,
+    timeout_s: float = DEFAULT_SPECIALIST_TIMEOUT_S,
+) -> list[BaseTool]:
     """Wraps each specialist agent as a tool for the orchestrator.
 
     The docstrings below are what the orchestrator reads when it decides whom to call.
@@ -89,10 +128,24 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
         farm_context_agent: Built by build_farm_context_agent.
         knowledge_agent: Built by build_fieldoracle_agent, without a checkpointer.
         advisory_agent: Built by build_advisory_agent.
+        timeout_s: Each specialist's time limit in seconds (SPECIALIST_TIMEOUT_S). A specialist that runs
+            out of time is cancelled; specialists called in the same turn run in parallel, so the extra
+            wait is the longest one, never the sum.
 
     Returns:
         ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent and ask_advisory_agent.
     """
+
+    async def run_limited(agent, payload: dict, **kwargs) -> dict:
+        """Runs a specialist under the time limit. asyncio.timeout cancels it when the time is up."""
+        async with asyncio.timeout(timeout_s):
+            return await agent.ainvoke(payload, **kwargs)
+
+    def missing(event: str, name: str, agent) -> None:
+        """Records that a specialist is missing from this answer. Logged, returned in /chat and traced."""
+        record(event, name)
+        if event == SPECIALIST_TIMEOUT:
+            logger.warning("%s timed out after %gs", agent.name, timeout_s)
 
     async def ask_fieldsat_agent(agent, name: str, task: str, runtime: ToolRuntime[FarmerContext, AgriVibeState]):
         """Runs the Weather or Farm Context Agent on the saved field and saves its report as a finding."""
@@ -101,14 +154,21 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
             finding = Finding(summary="No field is saved yet. Call save_requirements first.", data={})
             return save_finding(name, finding, runtime)
         try:
-            result = await agent.ainvoke(
+            result = await run_limited(
+                agent,
                 {"messages": [{"role": "user", "content": brief(task, requirements)}]},
                 context=FieldContext(field_id=requirements["field_id"]),
             )
             report = result["structured_response"]  # a FieldReport
             finding = Finding(summary=report.summary, data=report.data or {})
+            if report.data is None:  # its FieldSat call failed: the agent answered, but without evidence
+                missing(SPECIALIST_NO_DATA, name, agent)
+        except TimeoutError:  # before `except Exception`: TimeoutError is an Exception too
+            missing(SPECIALIST_TIMEOUT, name, agent)
+            finding = timed_out(timeout_s)
         except Exception as error:
             logger.exception("%s failed", agent.name)
+            missing(SPECIALIST_FAILED, name, agent)
             finding = failed(error)
         return save_finding(name, finding, runtime)
 
@@ -149,7 +209,7 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
         """
         task = brief(question, runtime.state.get("requirements"))
         try:
-            result = await knowledge_agent.ainvoke({"messages": [{"role": "user", "content": task}]})
+            result = await run_limited(knowledge_agent, {"messages": [{"role": "user", "content": task}]})
             answer = result["structured_response"]  # a CitedAnswer
             # Each sentence followed by the passages it cites, and every cited id once, in order.
             text = " ".join(f"{s.sentence} [{', '.join(s.citations)}]" for s in answer.sentences)
@@ -158,8 +218,13 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
                 summary=text if answer.found and text else "The knowledge base does not cover this.",
                 data={"found": answer.found, "citations": citations},
             )
+        # "The documents do not cover this" is an answer, not a failure: only a timeout or an error is missing.
+        except TimeoutError:
+            missing(SPECIALIST_TIMEOUT, "knowledge", knowledge_agent)
+            finding = timed_out(timeout_s)
         except Exception as error:
             logger.exception("%s failed", knowledge_agent.name)
+            missing(SPECIALIST_FAILED, "knowledge", knowledge_agent)
             finding = failed(error)
         return save_finding("knowledge", finding, runtime)
 
@@ -182,10 +247,15 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
             runtime.state.get("requirements"),
         )
         try:
-            result = await advisory_agent.ainvoke({"messages": [{"role": "user", "content": task}]})
+            result = await run_limited(advisory_agent, {"messages": [{"role": "user", "content": task}]})
             return result["messages"][-1].text
+        except TimeoutError:
+            missing(SPECIALIST_TIMEOUT, "advisory", advisory_agent)
+            return (f"I could not finish the recommendation within {timeout_s:g} seconds. "
+                    "Please check the field before acting, or ask again in a moment.")
         except Exception as error:
             logger.exception("%s failed", advisory_agent.name)
+            missing(SPECIALIST_FAILED, "advisory", advisory_agent)
             return failed(error)["summary"]
 
     return [ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent, ask_advisory_agent]

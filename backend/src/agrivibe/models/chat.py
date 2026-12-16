@@ -55,7 +55,19 @@ class ChatResponse(BaseModel):
     )
     guardrails: list[str] = Field(
         default_factory=list,
-        description="Guardrails that fired on this turn, and tool_error when a tool failed (Lesson 3).",
+        description=(
+            "Guardrails that fired on this turn, tool_error when a tool failed (Lesson 3), and specialist_timeout, "
+            "specialist_failed or specialist_no_data when a specialist is missing (Case 2)."
+        ),
+    )
+    missing: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Specialists that timed out, failed or returned no data on this turn, in the order they were "
+            "noticed: weather, farm_context, knowledge, advisory. Empty when every specialist that was asked "
+            "answered. The answer then says which information was unavailable (Case 2)."
+        ),
+        examples=[[], ["farm_context"]],
     )
 
 
