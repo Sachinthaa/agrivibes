@@ -9,7 +9,12 @@ from agrivibe.agents.farm_context import build_farm_context_agent
 from agrivibe.agents.fieldoracle import build_fieldoracle_agent
 from agrivibe.agents.orchestrator import build_orchestrator
 from agrivibe.agents.weather import build_weather_agent
-from agrivibe.core.guardrails import advisory_guardrails, orchestrator_guardrails, specialist_guardrails
+from agrivibe.core.guardrails import (
+    advisory_guardrails,
+    knowledge_guardrails,
+    orchestrator_guardrails,
+    specialist_guardrails,
+)
 from agrivibe.dependencies import get_chat_service
 from agrivibe.main import app
 from agrivibe.service.chatting import ChatService
@@ -45,7 +50,8 @@ def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
         fieldsat,
         build_weather_agent(models["weather"], fieldsat, specialist_guards),
         build_farm_context_agent(models["farm_context"], fieldsat, specialist_guards),
-        build_fieldoracle_agent(models["knowledge"], vector_store),
+        build_fieldoracle_agent(models["knowledge"], vector_store,
+                                middleware=knowledge_guardrails(settings) if settings else []),
         build_advisory_agent(models["advisory"], advisory_guardrails(settings) if settings else []),
         checkpointer=InMemorySaver(),
         store=InMemoryStore(),

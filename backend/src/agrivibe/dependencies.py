@@ -25,6 +25,7 @@ from agrivibe.agents.weather.prompts import SYSTEM_PROMPT as WEATHER_PROMPT
 from agrivibe.config import Settings
 from agrivibe.core.guardrails import (
     advisory_guardrails,
+    knowledge_guardrails,
     openai_moderation,
     orchestrator_guardrails,
     specialist_guardrails,
@@ -91,7 +92,8 @@ def get_answer_service() -> AnswerService:
         k=settings.search_k,
         checkpointer=InMemorySaver(),
         reranker=get_reranker(),
-        middleware=prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT),
+        # Case 3: /ask reads the same passages as the chat specialist, so it gets the same fence.
+        middleware=[*knowledge_guardrails(settings), *prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT)],
     )
     return AnswerService(rag_agent, get_tracer())
 
@@ -120,9 +122,10 @@ def build_chat_service(settings: Settings, fieldsat: FieldSat) -> ChatService:
     )
     # A second FieldOracle, without a checkpointer: as a specialist it starts fresh on every call.
     # It searches the same way /ask does: vector search, then the cross-encoder.
+    # Case 3: its passages are fenced like FieldSat output (PassageFence).
     knowledge_agent = build_fieldoracle_agent(
         model, get_vector_store(), k=settings.search_k, reranker=get_reranker(),
-        middleware=prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT),
+        middleware=[*knowledge_guardrails(settings), *prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT)],
     )
     advisory_agent = build_advisory_agent(
         model, [*advisory_guardrails(settings), *prompt_tracing(settings, "agrivibe-advisory", ADVISORY_PROMPT)]

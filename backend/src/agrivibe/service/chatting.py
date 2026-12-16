@@ -4,7 +4,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage
 
 from agrivibe.agents.orchestrator.memory import FarmerContext
-from agrivibe.core.guardrails import start_recording
+from agrivibe.core.guardrails import pii_types, record, redact_pii, start_recording
 from agrivibe.core.tracing import Observability, run_config
 from agrivibe.models.chat import ChatResponse
 from agrivibe.service.answering import current_turn
@@ -63,22 +63,33 @@ class ChatService:
         if self.observability is not None:
             trace_id, tracer = self.observability.new_trace()
         events = start_recording()  # guardrails and tool errors append here during the run
+        # Case 3: note that the farmer typed personal data. The kinds only, never the values, because this
+        # detail is logged and becomes a Langfuse score comment.
+        if found := pii_types(message):
+            record("pii_redacted", f"{','.join(found)} in the farmer's message")
         result = await self.orchestrator.ainvoke(
             # The empty findings clear the last question's evidence (see merge_findings).
             {"messages": [{"role": "user", "content": message}], "findings": {}},
             run_config("chat", thread_id, tracer, user_id, self.tags),
             context=FarmerContext(user_id=user_id),
         )
+        answer = result["messages"][-1].text
+        # Last-mile redaction (Case 3). The orchestrator's PIIMiddleware only cleans what the model reads.
+        # The Advisory Agent's answer is return_direct, so it reaches the farmer without passing the
+        # orchestrator's output hooks, and a finding can quote a farm record. Every reply passes through here,
+        # so this is the one place that guarantees no NIC or phone number leaves in the response.
+        if found := pii_types(answer):
+            record("pii_redacted", f"{','.join(found)} in the answer")
         if self.observability is not None and trace_id is not None:
             self.observability.record_events(trace_id, events)
         return ChatResponse(
-            message=message,
+            message=redact_pii(message),
             user_id=user_id,
             thread_id=thread_id,
-            answer=result["messages"][-1].text,
+            answer=redact_pii(answer),
             tools_called=tools_called(current_turn(result["messages"])),
-            requirements=result.get("requirements"),
-            findings=result.get("findings") or {},
+            requirements=redact_pii(result.get("requirements")),
+            findings=redact_pii(result.get("findings") or {}),
             trace_id=trace_id,
             guardrails=sorted({name for name, _ in events}),
         )
