@@ -225,3 +225,29 @@ for FieldSat's read-only tools, keyed by the tool and the exact arguments it rec
 settings. It never stores failures, and concurrent identical lookups share one call. The tricky part was where
 to put the cache: the field ID is filled in by middleware, so the cache wraps the tool itself. Otherwise two
 fields could share one entry."
+
+---
+
+## Addendum (2026-12-16): non-goals and acceptance criteria
+
+Added after review against the spec-driven lesson. This design was committed on its own (`0a53d63`) before any
+Case 2 code.
+
+### Non-goals
+- **No shorter model time.** The limits remove a slow *tool's* extra wait. They don't make the model calls
+  faster, so a decision answer stays near 30 s (evaluation.md Part 2 §3).
+- **No shared or persistent cache** (Redis). One process, lost on restart.
+- **No caching of LLM answers or knowledge search.** Only FieldSat's read-only lookups.
+- **No change inside FieldSat** (the provider), and no cancellation of FieldSat's own work on its side.
+- **No retries with backoff.** At most one immediate retry, inside the same time limit (stretch, added later).
+
+### Acceptance criteria (each observable, with where it is checked)
+| # | Criterion | Checked by |
+|---|---|---|
+| 1 | A specialist slower than `SPECIALIST_TIMEOUT_S` is cancelled at the limit; the others still answer; parallel specialists cost the longest wait, not the sum | `test_resilience.py`; EC2: Farm Context cut at 8.0 s |
+| 2 | `/chat` returns `missing` naming each specialist that timed out, failed or returned no data (`[]` when all worked), and the answer ends with "Not available this time: …" | `test_resilience.py`; golden `case2` items; EC2 rows |
+| 3 | FieldSat stopped mid-question gives no crash and `missing` names the affected specialists | EC2 acceptance run (`[weather, farm_context]`, 200) |
+| 4 | The same weather question twice reaches FieldSat once; a different field is not served from the cache; a failed call is never cached | `test_tool_cache.py` (counts FieldSat calls) |
+| 5 | `SPECIALIST_TIMEOUT_S`, `KNOWLEDGE_TIMEOUT_S` and `TOOL_CACHE_TTL_S` have defaults, and a bad value stops startup with a message naming the variable | `test_resilience.py` settings tests; EC2 row 11 (`-5`) |
+| 6 | Ten concurrent identical lookups make one FieldSat call (stretch) | `test_ten_concurrent_lookups_through_the_real_mcp_tool_make_one_call` |
+| 7 | An error that looks temporary is retried once, inside the limit; other errors are not retried (stretch) | five retry tests in `test_resilience.py` |

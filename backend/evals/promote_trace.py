@@ -54,6 +54,9 @@ def main() -> None:
 
     langfuse = create_langfuse(get_settings())
     if langfuse is not None:
+        # The dataset only exists once run_evals has uploaded to Langfuse. CI runs with --no-langfuse, so
+        # create it here if needed (Langfuse upserts by name), or the first promotion fails with a 404.
+        langfuse.create_dataset(name=DATASET, description="AgriVibe golden set, with items promoted from production")
         langfuse.create_dataset_item(
             dataset_name=DATASET, id=args.id, input={"question": item["input"]},
             expected_output={"rubric": item["rubric"], "trajectory": [], "must_not": []},

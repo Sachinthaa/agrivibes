@@ -10,7 +10,8 @@ from agrivibe.core.mcp import load_fieldsat
 from agrivibe.dependencies import build_chat_service, get_settings
 
 # Print our own INFO lines, such as how long each rerank took. Libraries stay at WARNING.
-logging.basicConfig(format="%(levelname)s:     %(name)s: %(message)s")
+# With the time, so a log line can be matched to a Langfuse trace and to a measured duration.
+logging.basicConfig(format="%(asctime)s %(levelname)s:     %(name)s: %(message)s")
 logging.getLogger("agrivibe").setLevel(logging.INFO)
 # Case 3: no NIC or phone number reaches the container logs (`docker compose logs`), whoever logged it.
 # The root handler carries our own loggers; uvicorn's loggers have their own handlers and don't propagate,
