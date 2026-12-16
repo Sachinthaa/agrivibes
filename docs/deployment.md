@@ -57,6 +57,8 @@ If a working `.env` already exists on your laptop, copy it over the SSH connecti
 | Variable | Required | Notes |
 |---|---|---|
 | `OPENAI_API_KEY` | yes | Put a **monthly spending limit** on this key in the OpenAI dashboard |
+| `CHAT_MODEL` | depends on the key | The model every agent uses, default `openai:gpt-5.6-luna`. The course keys retired that model on 2026-12-16, so with a course key set **`openai:gpt-6-luna`**, or every question fails with "model not found". The deployed app runs `gpt-6-luna` |
+| `JUDGE_MODEL` | for evals | The LLM judge in `evals/` and `post_deploy.py`, same default. Set it together with `CHAT_MODEL`. A different model (for example `openai:gpt-6.1-terra`) would make the judge independent of the agent (evaluation.md Part 3), but re-record `baseline.json` first |
 | `PINECONE_API_KEY` | yes | Free Starter plan |
 | `COPERNICUS_CLIENT_ID`, `COPERNICUS_CLIENT_SECRET` | yes | Copernicus Data Space OAuth client, used by FieldSat |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | yes (project rule) | Traces and guardrail scores |
