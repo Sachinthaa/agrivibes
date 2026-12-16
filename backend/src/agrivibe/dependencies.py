@@ -33,6 +33,7 @@ from agrivibe.core.guardrails import (
 from agrivibe.core.llm import create_chat_model
 from agrivibe.core.mcp import FieldSat
 from agrivibe.core.reranker import Reranker
+from agrivibe.core.tool_cache import ToolCache, with_tool_cache
 from agrivibe.core.tracing import Observability, create_observability, create_tracer, prompt_tracing
 from agrivibe.db.vectorstore import create_vector_store
 from agrivibe.service.answering import AnswerService
@@ -112,6 +113,9 @@ def build_chat_service(settings: Settings, fieldsat: FieldSat) -> ChatService:
         The service behind POST /chat.
     """
     model = create_chat_model(settings)
+    # Case 2: one cache for FieldSat's read-only tools, shared by every agent. It wraps the tools themselves,
+    # before any agent is built, so it keys on the arguments FieldSat actually receives (see core/tool_cache.py).
+    fieldsat = with_tool_cache(fieldsat, ToolCache(settings.tool_cache_ttl_s))
     # Lesson 3: the guardrails each agent needs (core/guardrails.py). GUARDRAILS=false leaves only the error counter.
     specialist_guards = specialist_guardrails(settings)
     weather_agent = build_weather_agent(
