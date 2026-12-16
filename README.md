@@ -17,6 +17,16 @@ specialist agents, a Gradio frontend, the FieldSat MCP server and Pinecone for a
 See [docs/extension.md](docs/extension.md) (design), [docs/evaluation.md](docs/evaluation.md) (evidence) and
 [docs/deployment.md](docs/deployment.md) (redeploying from scratch).
 
+**Submission links:**
+| What | Where |
+|---|---|
+| Deployed app (AWS EC2, Docker Compose) | http://52.64.76.21:7860 |
+| Demo video (acceptance examples, a failure scenario and Langfuse traces) | [docs/demo-video.mp4](docs/demo-video.mp4) |
+| Design notes, with non-goals and acceptance criteria | [docs/extension.md](docs/extension.md), [docs/design/](docs/design/) |
+| Evaluation report: tests, CI gate results, manual runs on the deployed system | [docs/evaluation.md](docs/evaluation.md) |
+| Deployment guide, cost control and teardown | [docs/deployment.md](docs/deployment.md) |
+| Pull requests, merged into `main` | [Closed PRs](https://github.com/Sachinthaa/agrivibes/pulls?q=is%3Apr+is%3Aclosed) |
+
 ## Requirements
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/)
