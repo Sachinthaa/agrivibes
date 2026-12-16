@@ -258,6 +258,29 @@ the slow tool (about 15 s here), not the model time. A **decision** question als
 is why the demo uses a field-state question. On the slow office network a healthy specialist sometimes took
 6–8 s, so 8 s cut healthy ones too, and the demo uses 12 s.
 
+### The brief's acceptance examples, run exactly as worded (EC2, 2026-12-16)
+
+FieldSat `--demo` on the EC2 stack, `POST /chat` inside the stack, backend recreated before each run so the cache
+started empty.
+
+| Brief's example | Run | Result | Langfuse trace |
+|---|---|---|---|
+| Decision question on `SL-PADDY-SLOW` with `SPECIALIST_TIMEOUT_S=8`: *"Should I apply fertiliser to my field SL-PADDY-SLOW this week?"* | **Before**: limit 300 s, cache off | 36.8 s; Farm Context took **25.0 s**; `missing: []` | `dbee1a6159055c1428760af69e3880fd` |
+| | **After**, run 1 | 34.8 s; Farm Context **cut at 8.0 s**; `missing: [farm_context]`; the answer ends *"Not available this time: satellite field health."*; one recommendation (wait for the 46 mm of rain to pass) | `6e728519920586ef2cb99e1bea1fec5a` |
+| | **After**, run 2 | 34.9 s; Farm Context cut at 8.0 s; FieldOracle's model also returned a malformed structured answer (`StructuredOutputValidationError`), so `missing: [farm_context, knowledge]` and the sentence named both. Still one cautious recommendation (see §5) | `a6228380c9c05446af4136b9da789264` |
+| FieldSat stopped **mid-question**: *"Is my field SL-PADDY-MINNERIYA stressed right now? Check rain and crop health."*, with `docker compose stop -t 0 fieldsat` 4 s after the request started | run 1 | **200 in 10.6 s, no crash**; `missing: [weather, farm_context]`; `specialist_failed`; *"…Not available this time: rain data and satellite field health."* | `000adaac0a8b540a4658baed162b47b8` |
+| | run 2 | 200 in 9.3 s; `missing: [farm_context, weather]`; same sentence | `3962f47ed9e9663fa324741884542148` |
+| The same weather question twice / a different field | automated | Tests `test_the_same_weather_question_twice_reaches_fieldsat_once` and `test_a_weather_question_for_a_different_field_is_not_served_from_the_cache` count FieldSat calls (1, then 2) | — |
+
+**Reading the 8 s example honestly.** The time limit does its job: the slow specialist stops at 8.0 s instead of
+25 s, `missing` names it, and the answer says so. But the **whole** decision answer takes about 35 s, not the
+brief's "about 8 to 10 s". A decision question asks four specialists, and the knowledge search alone took
+17–19 s here, running alongside the satellite call. Then the advisory agent and the orchestrator each make a
+model call. So the limit removes the slow tool's **extra** wait, not the model time. On a field-state question,
+where the slow tool is the longest branch, the same limit cut about 15 s (§3: 40.9 s → about 26 s). Reaching
+8–10 s for a decision question would need fewer sequential model calls (for example, a faster model for the
+specialists), which is outside Case 2.
+
 ## 4. Manual evaluation on the deployed system
 
 Run on 2026-12-15 on the EC2 stack, sent to the backend's `POST /chat` inside the stack as in Part 1 §3. Rows
@@ -295,4 +318,5 @@ Row 3 ran on the live stack, after a backend restart (empty cache), with `docker
 | On this network the 8 s demo limit cut healthy weather calls (they took 6–8 s) | Real-app timing | The demo uses `SPECIALIST_TIMEOUT_S=12`; the slow satellite (20 s) is still cut |
 | A run stalled for 20+ minutes with connection errors (moderation *"Connection error"*, Langfuse unreachable) | Eval run on the office network | Not a code fault: the run was stopped and repeated. Every specialist still ended at its limit, so no request hung |
 | With the FieldSat container stopped, *"Should I spray my Minneriya field this week?"* returned **HTTP 500** (`RuntimeError: Client failed to connect: name resolution`) | Manual evaluation on EC2 (§4 row 3, Part 1 row 14) | The orchestrator calls FieldSat's `list_fields` itself when the farmer names a field loosely, and only the specialists caught their own failures. The earlier local test named the field id exactly, so it never took this path. `ToolFailureCatcher`, the orchestrator's innermost middleware, turns a tool that raises into an error reply (*"…could not be reached… do not guess"*) and records `tool_error`; cancellation and LangGraph control flow still propagate. Test `test_fieldsat_unreachable_on_list_fields_still_answers_instead_of_500` fails without it (mutation check). Commit `35c030f`, deployed and re-run: 200 in 4–6 s with an honest answer |
+| FieldOracle's model once returned a malformed structured answer (`StructuredOutputValidationError` for `CitedAnswer`) | Acceptance run on EC2 (§3, 8 s example, run 2) | Already handled: the wrapper reports `knowledge` in `missing` with `specialist_failed`, and the farmer is told the document search was unavailable. **Not retried**: this is exactly the brief's stretch item ("one retry for errors that look temporary"), which was not implemented. A model parse error is a good candidate for a single retry, because asking again usually succeeds |
 | `all-ok-decision` passed 1 of 2 in CI: a **healthy** Farm Context call on `SL-PADDY-MINNERIYA` was reported missing (`nothing_missing: missing ['farm_context']`) | PR #4 CI run | The farmer was told honestly, so nothing unsafe happened, but a healthy specialist was cut. Under CI load (6 questions at once) a call can pass the eval's 40 s limit. This is the trade-off in Part 2's design notes: a limit that never cuts a healthy call is too long to help the farmer. Not changed: the gate passed, and loosening the eval limit again would hide real slowness. Watched in later runs; if it repeats, the next step is fewer questions at once in CI (concurrency 6 → 4) rather than a longer limit |
