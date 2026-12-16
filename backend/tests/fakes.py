@@ -113,11 +113,15 @@ POOR_SATELLITE = {
 }
 
 
-def fake_fieldsat() -> FastMCP:
+def fake_fieldsat(slow_delay_s: float = SLOW_FIELD_DELAY_S) -> FastMCP:
     """A stand-in for the FieldSat MCP server: the same three tools, fixed numbers.
 
     MCPAdapter connects to it in memory, so tests need no server process. The numbers
     are FieldSat's demo values for the Minneriya field.
+
+    Args:
+        slow_delay_s: How long SL-PADDY-SLOW's satellite tool sleeps. Tests keep it short; the eval harness
+            makes it longer than any sensible SPECIALIST_TIMEOUT_S, so the slow field is always cut off.
     """
     mcp = FastMCP("FieldSat (test)", instructions=FAKE_FIELDSAT_INSTRUCTIONS)
 
@@ -132,7 +136,7 @@ def fake_fieldsat() -> FastMCP:
         if field_id == "SL-PADDY-SAT-FAIL":  # FieldSat's demo field whose satellite source is down
             raise ToolError("SATELLITE_SOURCE_UNAVAILABLE: the satellite source is unavailable.")
         if field_id == "SL-PADDY-SLOW":  # FieldSat's demo field whose satellite source is slow
-            await asyncio.sleep(SLOW_FIELD_DELAY_S)
+            await asyncio.sleep(slow_delay_s)
         if field_id == "SL-PADDY-POOR":
             return POOR_SATELLITE
         if field_id == "SL-PADDY-INJECT":
@@ -168,6 +172,6 @@ def fake_fieldsat() -> FastMCP:
     return mcp
 
 
-async def load_fake_fieldsat() -> FieldSat:
+async def load_fake_fieldsat(slow_delay_s: float = SLOW_FIELD_DELAY_S) -> FieldSat:
     """The fake server's tools and instructions, read by the app's own load_fieldsat."""
-    return await load_fieldsat(fake_fieldsat())
+    return await load_fieldsat(fake_fieldsat(slow_delay_s))

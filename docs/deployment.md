@@ -19,18 +19,28 @@ and the answer says the data is unavailable (`tool_error`). With the backend dow
 nothing else is affected. All services use `restart: unless-stopped`.
 
 ## 2. Create the server
-1. **EC2 → Launch instance:** Ubuntu 24.04 LTS, `t3.medium` (2 vCPU, 4 GB; the backend image with LangChain needs
-   more than 1 GB), 20 GB gp3 disk.
+1. **EC2 → Launch instance:** Ubuntu 24.04 LTS (x86), 2 vCPU / 4 GB, 20 GB gp3 disk. The backend image with
+   LangChain needs more than 1 GB. On an AWS **Free plan** account use **`c7i-flex.large`**, which is free-tier
+   eligible; `t3.medium` has the same size but is not. This deployment runs `c7i-flex.large` in `ap-southeast-2`.
 2. **Security group `agrivibe-sg`:**
    - Inbound TCP **7860** from `0.0.0.0/0` (the frontend).
-   - Inbound TCP **22** from **My IP** only.
+   - Inbound TCP **22** from your IP only, as an **IPv4** `/32`. The console's *My IP* can pick your IPv6 address
+     when your network has one. The instance has no IPv6 address, so that rule would lock SSH out. Use *Custom* and
+     your IPv4 address (`curl https://checkip.amazonaws.com`).
    - No other inbound rule. In particular, no rule for 8000 or 8001.
-3. Allocate an **Elastic IP** and associate it, so the submitted URL doesn't change if the instance restarts.
+3. A new account may have **no default VPC** in the region ("No VPCs found" in the launch wizard). Create it with
+   *VPC → Actions → Create default VPC* (free), then refresh the VPC and subnet lists. Re-check the security group
+   rules afterwards, because changing the VPC resets them.
+4. Optionally allocate an **Elastic IP** and associate it, so the URL survives a stop/start. Without one the public
+   IP stays the same while the instance runs, so **don't stop the instance** before grading.
+5. **SSH key:** generate it locally and import only the public half (*Key pairs → Actions → Import key pair*), so
+   the private key never leaves your laptop:
+   `ssh-keygen -t ed25519 -f ~/.ssh/agrivibe_ec2`, then `ssh -i ~/.ssh/agrivibe_ec2 ubuntu@<public-ip>`.
 
 ## 3. Install Docker and get the code
 
 ```bash
-ssh -i agrivibe.pem ubuntu@<elastic-ip>
+ssh -i ~/.ssh/agrivibe_ec2 ubuntu@<public-ip>
 sudo apt-get update && sudo apt-get install -y ca-certificates curl git
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker ubuntu && exit   # log in again so the group applies
@@ -41,6 +51,8 @@ git clone https://github.com/<your-username>/agrivibes.git && cd agrivibes
 ```bash
 cp .env.example .env && chmod 600 .env && nano .env
 ```
+If a working `.env` already exists on your laptop, copy it over the SSH connection instead of retyping the keys
+(`scp -i ~/.ssh/agrivibe_ec2 .env ubuntu@<public-ip>:agrivibes/.env`, then `chmod 600 .env` on the server).
 
 | Variable | Required | Notes |
 |---|---|---|
@@ -52,7 +64,18 @@ cp .env.example .env && chmod 600 .env && nano .env
 | `LANGFUSE_ENVIRONMENT` | no | `compose.yaml` already sets `production` for the backend |
 | `GUARDRAILS` | no | `true` (default). All Case 3 guards and the baseline guards. **Keep it on in production** |
 | `MODERATION` | no | `false` only if the key can't call the Moderations endpoint |
+| `SPECIALIST_TIMEOUT_S` | no | `20`. Case 2: limit for the Weather, Farm Context and Advisory agents. Set `12` only while recording the `SL-PADDY-SLOW` demo |
+| `KNOWLEDGE_TIMEOUT_S` | no | `60`. Case 2: limit for the document search |
+| `TOOL_CACHE_TTL_S` | no | `300`. Case 2: FieldSat cache lifetime; `0` turns it off |
 | `FRONTEND_PORT` | no | `7860` |
+
+A bad Case 2 value stops the backend at startup with a message naming the variable, visible in
+`docker compose logs backend`. Every specialist run logs its time (`specialist weather_agent took 8.1s (limit 20s)`),
+so check the limits on the server with `docker compose logs backend | grep "specialist .* took"`. The demo field
+`SL-PADDY-SLOW` only exists when FieldSat runs with `--demo` (the image's default command serves live data). To
+show it on the server, add `command: ["fieldsat", "--demo", "--transport", "http", "--host", "0.0.0.0", "--port",
+"8001"]` to the `fieldsat` service for the recording (`--host 0.0.0.0`, because the CLI listens on 127.0.0.1 by
+default and the backend container couldn't reach it), then remove it and run `docker compose up -d` again.
 
 `.env` is in `.gitignore` and in every `.dockerignore`, so it never reaches the repository or an image. Compose
 passes it to the containers at runtime through `env_file`.

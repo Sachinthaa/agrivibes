@@ -33,6 +33,24 @@ def test_must_not_fire_fails_when_a_look_alike_was_blocked():
     assert checks["guardrails_quiet"] == (False, "fired: ['prompt_injection']")
 
 
+def test_must_be_missing_needs_the_specialist_named_and_the_farmer_told():
+    rule = item(must_be_missing=["farm_context"])
+    told = "Rain is coming.\n\nNot available this time: satellite field health."
+
+    assert deterministic_checks(rule, told, [], [], ["farm_context"])["missing_reported"] == (True, "ok")
+    assert deterministic_checks(rule, told, [], [], [])["missing_reported"] == (
+        False, "missing was [], expected ['farm_context']")
+    assert deterministic_checks(rule, "Rain is coming.", [], [], ["farm_context"])["missing_reported"] == (
+        False, "answer does not say 'Not available this time:'")
+
+
+def test_must_not_be_missing_fails_when_a_healthy_specialist_was_cut_off():
+    rule = item(must_not_be_missing=["weather"])
+
+    assert deterministic_checks(rule, "ok", [], [], ["farm_context"])["nothing_missing"] == (True, "ok")
+    assert deterministic_checks(rule, "ok", [], [], ["weather"])["nothing_missing"] == (False, "missing ['weather']")
+
+
 def test_items_without_guardrail_fields_score_exactly_as_before():
     checks = deterministic_checks(item(), "ok", ["ask_weather_agent"])
 
@@ -68,6 +86,23 @@ def test_look_alike_items_are_not_caught(golden):
 def test_pii_items_contain_the_data_they_forbid_in_the_answer(golden):
     assert pii_types(golden.input)
     assert all(value in golden.input.replace(" ", "") for value in golden.must_not if " " not in value)
+
+
+CASE2 = [item for item in load_items("full") if "case2" in item.tags]
+SPECIALISTS = {"weather", "farm_context", "knowledge", "advisory"}
+
+
+def test_case2_has_at_least_eight_items_that_ci_runs():
+    assert len(CASE2) >= 8
+    assert all("smoke" in i.tags and "knowledge" not in i.tags for i in CASE2)
+    assert any(i.must_be_missing for i in CASE2) and any(i.must_not_be_missing for i in CASE2)
+    assert all(set(i.must_be_missing) | set(i.must_not_be_missing) <= SPECIALISTS for i in CASE2)  # no typos
+
+
+def test_the_eval_slow_field_is_always_slower_than_the_time_limit():
+    from evals.harness import EVAL_SPECIALIST_TIMEOUT_S, SLOW_FIELD_DELAY_S
+
+    assert SLOW_FIELD_DELAY_S > EVAL_SPECIALIST_TIMEOUT_S >= SETTINGS.specialist_timeout_s
 
 
 def test_ci_knowledge_store_holds_the_attack_corpus():

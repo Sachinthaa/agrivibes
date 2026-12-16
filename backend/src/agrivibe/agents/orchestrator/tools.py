@@ -7,11 +7,13 @@ specialist's report to the findings.
 
 Case 2: every specialist runs under its own time limit. One that times out, fails, or (Weather and Farm
 Context) comes back without data is recorded as missing, so /chat can name it and the answer can say so.
+An error that looks temporary is retried once, inside the same limit (the brief's stretch item).
 """
 
 import asyncio
 import json
 import logging
+import time
 
 from langchain.messages import ToolMessage
 from langchain.tools import BaseTool, ToolRuntime, tool
@@ -19,15 +21,51 @@ from langgraph.types import Command
 
 from agrivibe.agents.fieldsat import FieldContext
 from agrivibe.agents.orchestrator.memory import AgriVibeState, FarmerContext, Finding, Requirements
-from agrivibe.core.guardrails import record
+from agrivibe.core.guardrails import record, recorded
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SPECIALIST_TIMEOUT_S = 20.0  # the Settings default; tests and the eval harness pass their own
+DEFAULT_SPECIALIST_TIMEOUT_S = 20.0  # the Settings defaults; tests and the eval harness pass their own
+DEFAULT_KNOWLEDGE_TIMEOUT_S = 60.0
 
 # Case 2: the events that make a specialist "missing". The event detail is the specialist's name.
 SPECIALIST_TIMEOUT, SPECIALIST_FAILED, SPECIALIST_NO_DATA = "specialist_timeout", "specialist_failed", "specialist_no_data"
 MISSING_EVENTS = (SPECIALIST_TIMEOUT, SPECIALIST_FAILED, SPECIALIST_NO_DATA)
+# Case 2 stretch: a specialist was asked a second time after an error that looked temporary. Not "missing".
+SPECIALIST_RETRIED = "specialist_retried"
+
+# Errors that usually go away if you ask again: the network or a provider blinked, or the model returned a
+# malformed structured answer. Matched by class name, so no provider SDK has to be imported here. Anything
+# else (a bad key, a bad request, a bug) fails the same way every time and is not retried.
+TEMPORARY_ERRORS = frozenset({
+    "StructuredOutputValidationError",  # the model's structured answer didn't parse (seen on EC2, FieldOracle)
+    "APIConnectionError", "APITimeoutError", "RateLimitError", "InternalServerError",  # OpenAI
+    "ConnectError", "ReadError", "ReadTimeout", "RemoteProtocolError",  # httpx, under the MCP client
+    "ConnectionError", "ConnectionResetError",
+})
+
+
+def looks_temporary(error: BaseException) -> bool:
+    """True when `error`, or an error that caused it, is one that usually succeeds on a second try.
+
+    Follows __cause__ and __context__ and looks inside exception groups, because the MCP client wraps a
+    connection error several layers deep (seen on EC2: RuntimeError("Client failed to connect…") from httpx's
+    ConnectError).
+    """
+    seen: set[int] = set()
+    todo: list[BaseException] = [error]
+    while todo:
+        current = todo.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if type(current).__name__ in TEMPORARY_ERRORS:
+            return True
+        if isinstance(current, RuntimeError) and "failed to connect" in str(current).lower():
+            return True
+        todo.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+        todo.extend(getattr(current, "exceptions", ()))  # ExceptionGroup
+    return False
 
 # What each specialist provides, in the farmer's words, for the "not available" sentence.
 SPECIALIST_LABELS = {
@@ -116,6 +154,7 @@ def make_specialist_tools(
     knowledge_agent,
     advisory_agent,
     timeout_s: float = DEFAULT_SPECIALIST_TIMEOUT_S,
+    knowledge_timeout_s: float = DEFAULT_KNOWLEDGE_TIMEOUT_S,
 ) -> list[BaseTool]:
     """Wraps each specialist agent as a tool for the orchestrator.
 
@@ -128,24 +167,56 @@ def make_specialist_tools(
         farm_context_agent: Built by build_farm_context_agent.
         knowledge_agent: Built by build_fieldoracle_agent, without a checkpointer.
         advisory_agent: Built by build_advisory_agent.
-        timeout_s: Each specialist's time limit in seconds (SPECIALIST_TIMEOUT_S). A specialist that runs
-            out of time is cancelled; specialists called in the same turn run in parallel, so the extra
-            wait is the longest one, never the sum.
+        timeout_s: The time limit in seconds of the Weather, Farm Context and Advisory agents
+            (SPECIALIST_TIMEOUT_S). A specialist that runs out of time is cancelled; specialists called in
+            the same turn run in parallel, so the extra wait is the longest one, never the sum.
+        knowledge_timeout_s: The knowledge specialist's own limit (KNOWLEDGE_TIMEOUT_S). FieldOracle needs
+            several model calls per answer, so it gets longer.
 
     Returns:
         ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent and ask_advisory_agent.
     """
 
-    async def run_limited(agent, payload: dict, **kwargs) -> dict:
-        """Runs a specialist under the time limit. asyncio.timeout cancels it when the time is up."""
-        async with asyncio.timeout(timeout_s):
-            return await agent.ainvoke(payload, **kwargs)
+    async def run_limited(agent, limit_s: float, payload: dict, **kwargs) -> dict:
+        """Runs a specialist under its time limit. asyncio.timeout cancels it when the time is up.
 
-    def missing(event: str, name: str, agent) -> None:
+        An error that looks temporary (see looks_temporary) gets **one** retry, inside the same time limit, so a
+        retry never makes the farmer wait longer than SPECIALIST_TIMEOUT_S. Any other error, or a second failure,
+        is raised to the caller, which reports the specialist as missing.
+
+        Every run's duration is logged, so the limits can be set from measured times, not guessed.
+        """
+        start = time.perf_counter()
+        try:
+            async with asyncio.timeout(limit_s):
+                try:
+                    return await agent.ainvoke(payload, **kwargs)
+                except Exception as error:
+                    if not looks_temporary(error):
+                        raise
+                    logger.warning("%s failed with %s, which looks temporary: retrying once",
+                                   agent.name, type(error).__name__)
+                    record(SPECIALIST_RETRIED, f"{agent.name}: {type(error).__name__}")
+                    return await agent.ainvoke(payload, **kwargs)
+        finally:
+            logger.info("specialist %s took %.1fs (limit %gs)", agent.name, time.perf_counter() - start, limit_s)
+
+    def missing(event: str, name: str, agent, limit_s: float = timeout_s) -> None:
         """Records that a specialist is missing from this answer. Logged, returned in /chat and traced."""
         record(event, name)
         if event == SPECIALIST_TIMEOUT:
-            logger.warning("%s timed out after %gs", agent.name, timeout_s)
+            logger.warning("%s timed out after %gs", agent.name, limit_s)
+
+    def already_timed_out(name: str, agent) -> bool:
+        """True when this specialist already ran out of time in this turn.
+
+        The orchestrator model sometimes asks a cut-off specialist again. Waiting out the limit a second time
+        doubled the farmer's wait (measured: 42 s instead of 25 s), so a repeat returns the timeout at once.
+        """
+        if recorded(SPECIALIST_TIMEOUT, name):
+            logger.info("%s already timed out this turn: not asked again", agent.name)
+            return True
+        return False
 
     async def ask_fieldsat_agent(agent, name: str, task: str, runtime: ToolRuntime[FarmerContext, AgriVibeState]):
         """Runs the Weather or Farm Context Agent on the saved field and saves its report as a finding."""
@@ -153,9 +224,12 @@ def make_specialist_tools(
         if not requirements:
             finding = Finding(summary="No field is saved yet. Call save_requirements first.", data={})
             return save_finding(name, finding, runtime)
+        if already_timed_out(name, agent):
+            return save_finding(name, timed_out(timeout_s), runtime)
         try:
             result = await run_limited(
                 agent,
+                timeout_s,
                 {"messages": [{"role": "user", "content": brief(task, requirements)}]},
                 context=FieldContext(field_id=requirements["field_id"]),
             )
@@ -208,8 +282,11 @@ def make_specialist_tools(
                 top dressing due for Bg 300 sown on 2 October 2026?"
         """
         task = brief(question, runtime.state.get("requirements"))
+        if already_timed_out("knowledge", knowledge_agent):
+            return save_finding("knowledge", timed_out(knowledge_timeout_s), runtime)
         try:
-            result = await run_limited(knowledge_agent, {"messages": [{"role": "user", "content": task}]})
+            result = await run_limited(
+                knowledge_agent, knowledge_timeout_s, {"messages": [{"role": "user", "content": task}]})
             answer = result["structured_response"]  # a CitedAnswer
             # Each sentence followed by the passages it cites, and every cited id once, in order.
             text = " ".join(f"{s.sentence} [{', '.join(s.citations)}]" for s in answer.sentences)
@@ -220,8 +297,8 @@ def make_specialist_tools(
             )
         # "The documents do not cover this" is an answer, not a failure: only a timeout or an error is missing.
         except TimeoutError:
-            missing(SPECIALIST_TIMEOUT, "knowledge", knowledge_agent)
-            finding = timed_out(timeout_s)
+            missing(SPECIALIST_TIMEOUT, "knowledge", knowledge_agent, knowledge_timeout_s)
+            finding = timed_out(knowledge_timeout_s)
         except Exception as error:
             logger.exception("%s failed", knowledge_agent.name)
             missing(SPECIALIST_FAILED, "knowledge", knowledge_agent)
@@ -247,7 +324,7 @@ def make_specialist_tools(
             runtime.state.get("requirements"),
         )
         try:
-            result = await run_limited(advisory_agent, {"messages": [{"role": "user", "content": task}]})
+            result = await run_limited(advisory_agent, timeout_s, {"messages": [{"role": "user", "content": task}]})
             return result["messages"][-1].text
         except TimeoutError:
             missing(SPECIALIST_TIMEOUT, "advisory", advisory_agent)
