@@ -9,6 +9,10 @@ specialist agents, a Gradio frontend, the FieldSat MCP server and Pinecone for a
 - **Case 2, Slow and Broken Tools.** Every specialist has a time limit. `/chat` names the specialists that timed
   out, failed or returned no data in a `missing` list, and the answer says what was unavailable. FieldSat's
   read-only results are cached for a few minutes.
+  A temporary error gets one retry inside the same time limit, and a failing tool no longer crashes `/chat`.
+- **The post-deploy loop, run once.** Off-topic requests on the deployed app were judged
+  (`evals.post_deploy`), reviewed, promoted to the golden set (`evals.promote_trace`) and fixed. The gate now
+  checks them on every PR.
 
 See [docs/extension.md](docs/extension.md) (design), [docs/evaluation.md](docs/evaluation.md) (evidence) and
 [docs/deployment.md](docs/deployment.md) (redeploying from scratch).
